@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import datetime
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
+from urllib.parse import unquote, urlsplit
 
-from http_util import fetch_text, head_size, sha_from_text
+from http_util import fetch_text, final_url, head_size, sha_from_text
 
 FetchText = Callable[[str], str]
 HeadSize = Callable[[str], int]
@@ -28,11 +32,11 @@ class IsoInfo:
     filename: str
     url: str
     size: int
-    sha256: str
+    sha256: str  # "" when the distro entry has no checksum (custom ISOs only)
 
     @property
     def menu_label(self) -> str:
-        return f"{self.distro.name} {self.version}"
+        return f"{self.distro.name} {self.version}".strip()
 
 
 def resolve_distro(distro: Distro) -> IsoInfo:
@@ -98,6 +102,32 @@ def _ubuntu(flavor: str, label_suffix: str = ""):
             sha = sha_from_text(fetch(base + folder + "SHA256SUMS"), filename)
             return _info(distro, version, filename, url, sha, head)
         raise LookupError("No Ubuntu ISO folder found")
+
+    return resolve
+
+
+def _ubuntu_flavour(flavour: str, label_suffix: str = " LTS"):
+    """Resolver for Ubuntu flavours on cdimage.ubuntu.com (Kubuntu, Xubuntu, ...)."""
+
+    def resolve(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = f"https://cdimage.ubuntu.com/{flavour}/releases/"
+        folders = sorted(_matching(_hrefs(fetch(base)), r"\d{2}\.04(?:\.\d+)?/"), key=_nums, reverse=True)
+        for folder in folders:
+            if "release/" not in _hrefs(fetch(base + folder)):
+                continue
+            listing = base + folder + "release/"
+            isos = _matching(
+                _hrefs(fetch(listing)), rf"{re.escape(flavour)}-[\d.]+-desktop-amd64\.iso"
+            )
+            if not isos:
+                continue
+            filename, version = _latest_versioned(
+                isos, rf"{re.escape(flavour)}-([\d.]+)-desktop-amd64\.iso"
+            )
+            version += label_suffix
+            sha = sha_from_text(fetch(listing + "SHA256SUMS"), filename)
+            return _info(distro, version, filename, listing + filename, sha, head)
+        raise LookupError(f"No {flavour} ISO folder found")
 
     return resolve
 
@@ -175,6 +205,66 @@ def _opensuse(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
     return _info(distro, version, filename, base + filename, sha, head)
 
 
+def _void(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+    base = "https://repo-default.voidlinux.org/live/current/"
+    isos = _matching(_hrefs(fetch(base)), r"void-live-x86_64-\d{8}-xfce\.iso")
+    if not isos:
+        raise LookupError("No Void Linux live ISO found")
+    filename, stamp = _latest_versioned(isos, r"void-live-x86_64-(\d{8})-xfce\.iso")
+    version = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}"
+    sha = sha_from_text(fetch(base + "sha256sum.txt"), filename)
+    return _info(distro, version, filename, base + filename, sha, head)
+
+
+def _rocky(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+    base = "https://download.rockylinux.org/pub/rocky/"
+    majors = sorted(_matching(_hrefs(fetch(base)), r"\d+/"), key=_nums, reverse=True)
+    for major in majors:
+        folder = base + major + "isos/x86_64/"
+        try:
+            links = _hrefs(fetch(folder))
+        except Exception:
+            continue
+        isos = _matching(links, r"Rocky-[\d.]+-\d{8}\.\d+-x86_64-minimal\.iso")
+        if not isos:
+            continue
+        filename, version = _latest_versioned(isos, r"Rocky-([\d.]+)-\d{8}\.\d+-x86_64-minimal\.iso")
+        sha = sha_from_text(fetch(folder + "CHECKSUM"), filename)
+        return _info(distro, version, filename, folder + filename, sha, head)
+    raise LookupError("No Rocky Linux minimal ISO found")
+
+
+def _nixos(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+    # NixOS has no "latest" folder listing. Use the stable release channel for this date.
+    today = datetime.date.today()
+    year, month = today.year, today.month
+    this_year, last_year = f"{year % 100:02d}", f"{(year - 1) % 100:02d}"
+    if month >= 12:
+        candidates = [f"{this_year}.11", f"{this_year}.05"]
+    elif month >= 6:
+        candidates = [f"{this_year}.05", f"{last_year}.11"]
+    else:
+        candidates = [f"{last_year}.11", f"{last_year}.05"]
+    for channel in candidates:
+        channel_url = f"https://channels.nixos.org/nixos-{channel}/latest-nixos-graphical-x86_64-linux.iso"
+        try:
+            url = final_url(channel_url)
+        except Exception:
+            continue
+        filename = url.rsplit("/", 1)[-1]
+        if not filename.endswith(".iso"):
+            continue
+        try:
+            text = fetch(url + ".sha256")
+        except Exception:
+            continue
+        match = re.match(r"([0-9a-fA-F]{64})\s+(\S+)", text.strip())
+        if not match:
+            continue
+        return _info(distro, channel, filename, url, match.group(1).lower(), head)
+    raise LookupError("No NixOS release channel found")
+
+
 DISTROS: list[Distro] = [
     Distro(
         "ubuntu",
@@ -189,6 +279,41 @@ DISTROS: list[Distro] = [
         "Ubuntu LTS for servers. No desktop, text installer.",
         "https://ubuntu.com/server",
         _ubuntu("live-server"),
+    ),
+    Distro(
+        "kubuntu",
+        "Kubuntu",
+        "Ubuntu LTS with the KDE Plasma desktop.",
+        "https://kubuntu.org/",
+        _ubuntu_flavour("kubuntu"),
+    ),
+    Distro(
+        "xubuntu",
+        "Xubuntu",
+        "Ubuntu LTS with the Xfce desktop. Light on old computers.",
+        "https://xubuntu.org/",
+        _ubuntu_flavour("xubuntu"),
+    ),
+    Distro(
+        "lubuntu",
+        "Lubuntu",
+        "Ubuntu LTS with the LXQt desktop. Very light.",
+        "https://lubuntu.me/",
+        _ubuntu_flavour("lubuntu"),
+    ),
+    Distro(
+        "ubuntu-budgie",
+        "Ubuntu Budgie",
+        "Ubuntu LTS with the Budgie desktop.",
+        "https://ubuntubudgie.org/",
+        _ubuntu_flavour("ubuntu-budgie"),
+    ),
+    Distro(
+        "ubuntu-mate",
+        "Ubuntu MATE",
+        "Ubuntu LTS with the MATE desktop. Classic layout.",
+        "https://ubuntu-mate.org/",
+        _ubuntu_flavour("ubuntu-mate"),
     ),
     Distro(
         "mint",
@@ -232,4 +357,140 @@ DISTROS: list[Distro] = [
         "https://www.opensuse.org/",
         _opensuse,
     ),
+    Distro(
+        "void",
+        "Void Linux",
+        "Independent rolling release with the Xfce live desktop.",
+        "https://voidlinux.org/",
+        _void,
+    ),
+    Distro(
+        "rocky",
+        "Rocky Linux Minimal",
+        "Server Linux that follows Red Hat Enterprise Linux. Text installer.",
+        "https://rockylinux.org/",
+        _rocky,
+    ),
+    Distro(
+        "nixos",
+        "NixOS GNOME",
+        "Declarative Linux distribution. GNOME live desktop.",
+        "https://nixos.org/",
+        _nixos,
+    ),
 ]
+
+
+# ---------------------------------------------------------------- Custom distros
+#
+# Users add their own ISO by URL. The app saves them in custom_distros.json next
+# to the app, in this form:
+#
+#   [
+#     {"name": "My Distro", "url": "https://example.com/my-distro.iso"},
+#     {"name": "Other", "url": "https://example.com/other.iso", "sha256": "..."}
+#   ]
+
+
+@dataclass(frozen=True)
+class CustomEntry:
+    name: str
+    url: str
+    sha256: str = ""
+
+
+def _url_filename(url: str) -> str:
+    return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+
+
+def validate_custom(name: str, url: str, sha256: str = "") -> CustomEntry:
+    """Check one custom distro entry. Raises ValueError with a message for the user."""
+    name = name.strip()
+    url = url.strip()
+    sha = sha256.strip().lower()
+    if not name:
+        raise ValueError("Enter a name for the distro.")
+    if len(name) > 60:
+        raise ValueError("The name is too long. Use 60 characters or less.")
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("The URL must start with http:// or https://.")
+    if not _url_filename(url).lower().endswith(".iso"):
+        raise ValueError("The URL must point to an .iso file.")
+    if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ValueError("The SHA256 must be 64 hex characters, or leave it empty.")
+    return CustomEntry(name=name, url=url, sha256=sha)
+
+
+def load_custom_entries(path: Path) -> tuple[list[CustomEntry], list[str]]:
+    """Read custom_distros.json. Returns the good entries and a list of problems."""
+    if not path.exists():
+        return [], []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [], [f"Could not read {path.name}: {exc}"]
+    if isinstance(data, dict):
+        data = data.get("distros", [])
+    if not isinstance(data, list):
+        return [], [f"{path.name} must contain a list of distros."]
+    entries: list[CustomEntry] = []
+    problems: list[str] = []
+    for index, item in enumerate(data):
+        if not isinstance(item, dict):
+            problems.append(f"{path.name}: entry {index + 1} is not an object.")
+            continue
+        try:
+            entries.append(
+                validate_custom(
+                    str(item.get("name", "")),
+                    str(item.get("url", "")),
+                    str(item.get("sha256", "") or ""),
+                )
+            )
+        except ValueError as exc:
+            problems.append(f"{path.name}: entry {index + 1}: {exc}")
+    return entries, problems
+
+
+def add_custom_entry(path: Path, entry: CustomEntry) -> None:
+    """Add one entry to custom_distros.json, keeping the other good entries."""
+    entries, _problems = load_custom_entries(path)
+    entries.append(entry)
+    payload = []
+    for item in entries:
+        row = {"name": item.name, "url": item.url}
+        if item.sha256:
+            row["sha256"] = item.sha256
+        payload.append(row)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def custom_distro(entry: CustomEntry, index: int) -> Distro:
+    host = urlsplit(entry.url).hostname or "custom"
+    filename = _url_filename(entry.url)
+
+    def resolve(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        return IsoInfo(
+            distro=distro,
+            version="",
+            filename=filename,
+            url=entry.url,
+            size=head(entry.url),
+            sha256=entry.sha256,
+        )
+
+    return Distro(
+        id=f"custom-{index}",
+        name=entry.name,
+        description=f"Custom ISO from {host}",
+        homepage=entry.url,
+        resolver=resolve,
+    )
+
+
+def load_custom_distros(path: Path) -> tuple[list[Distro], list[str]]:
+    """Return the custom distros from custom_distros.json and any problems found."""
+    entries, problems = load_custom_entries(path)
+    return [custom_distro(entry, index) for index, entry in enumerate(entries)], problems

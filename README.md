@@ -6,6 +6,9 @@ stick, and click **Okay**. The app downloads the newest ISO for each distro,
 installs Ventoy on the stick, copies the ISOs, and writes a boot menu. At boot
 you pick a distro from the menu.
 
+On Windows and Linux the app asks for administrator rights as soon as it opens.
+You can also add your own distro by ISO link (see **Your own ISO** below).
+
 ## What each system can do
 
 | System | Make a new stick | Add distros to a Ventoy stick |
@@ -62,18 +65,53 @@ python app.py
 
 | Distro | ISO source |
 | --- | --- |
-| Ubuntu Desktop (LTS) | releases.ubuntu.com |
+| Ubuntu Desktop (LTS, GNOME) | releases.ubuntu.com |
 | Ubuntu Server (LTS) | releases.ubuntu.com |
+| Kubuntu | cdimage.ubuntu.com |
+| Xubuntu | cdimage.ubuntu.com |
+| Lubuntu | cdimage.ubuntu.com |
+| Ubuntu Budgie | cdimage.ubuntu.com |
+| Ubuntu MATE | cdimage.ubuntu.com |
 | Linux Mint Cinnamon | kernel.org Linux Mint mirror |
 | Fedora Workstation | kernel.org Fedora mirror (Fedora's own host blocks scripted requests) |
 | Debian Netinst | cdimage.debian.org |
 | Arch Linux | geo.mirror.pkgbuild.com |
 | Kali Linux Installer | kali.download |
 | openSUSE Tumbleweed | download.opensuse.org |
+| Void Linux (XFCE live) | repo-default.voidlinux.org |
+| Rocky Linux Minimal | download.rockylinux.org |
+| NixOS GNOME | channels.nixos.org |
 
 The app does not hardcode ISO versions. On start it reads each distro's own
 download page and finds the newest ISO, its size, and its SHA256 checksum. To add
-a distro, add a resolver and an entry to `DISTROS` in `catalog.py`.
+a built-in distro, add a resolver and an entry to `DISTROS` in `catalog.py`.
+
+## Your own ISO
+
+Click **Add custom ISO by URL...** in the Distros bar and fill in:
+
+- **Name**: what the boot menu shows, for example `My Rescue ISO`
+- **ISO URL**: a direct link that ends with `.iso`
+- **SHA256** (optional): the 64-character checksum. Without it the download
+  cannot be checked, so use it when the site gives you one.
+
+The app saves each custom distro in `custom_distros.json` next to the app: next
+to `LinuxUSBBuilder.exe` on Windows, next to the binary on Linux, and in
+`~/Library/Application Support/LinuxUsbBuilder` in the macOS app. The list is
+loaded on every start. You can also edit the file by hand:
+
+```json
+[
+  {
+    "name": "My Rescue ISO",
+    "url": "https://example.com/rescue.iso",
+    "sha256": "optional 64 hex characters"
+  }
+]
+```
+
+Entries with a bad URL or a bad SHA256 are skipped, and the log shows why. To
+remove a custom distro, delete its entry from the file and restart the app.
 
 ## What the app does to the USB stick
 
@@ -98,13 +136,16 @@ stick when both entries are listed.
 ```
 app.py            Tkinter window, background work, --check
 builder.py        download ISOs, get Ventoy, copy ISOs, write ventoy.json
-catalog.py        distro list and ISO/checksum resolvers
+catalog.py        distro list, ISO/checksum resolvers, custom distros
 http_util.py      HTTP fetch, SHA256 helpers, verified download
 systemusb.py      picks the backend for the running system
 winusb.py         Windows: admin, USB disks, Ventoy2Disk.exe, drive letter, flush
 linuxusb.py       Linux: root, lsblk disks, Ventoy2Disk.sh, mount/unmount
 macusb.py         macOS: diskutil disks, existing Ventoy stick, mount/unmount
 usbcommon.py      shared UsbDisk description
+make_icons.py     builds icon.png, icon.ico and icon.icns from the logo (needs Pillow)
+assets/           app logo: logo-source.jpg, icon.png, icon.ico, icon.icns
+custom_distros.json  your own ISO links (created when you add one)
 cache/            downloaded ISOs and Ventoy
 ```
 
@@ -131,16 +172,21 @@ versions with PyInstaller on Windows, Ubuntu and macOS runners. Push to `main`
 or run the workflow by hand. The artifacts are `LinuxUSBBuilder-windows`,
 `LinuxUSBBuilder-linux` and `LinuxUSBBuilder-macos`.
 
-To build the Windows exe by hand:
+To build the Windows exe by hand (from the project folder):
 
 ```bash
 python -m pip install pyinstaller
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name LinuxUSBBuilder ^
+  --icon assets/icon.ico --add-data "assets;assets" ^
   --hidden-import winusb --hidden-import linuxusb --hidden-import macusb ^
   --hidden-import systemusb --hidden-import usbcommon app.py
 ```
 
-The exe is written to `dist/LinuxUSBBuilder.exe`.
+The exe is written to `dist/LinuxUSBBuilder.exe`. On Linux and macOS use
+`--add-data "assets:assets"` instead, and on macOS add
+`--icon assets/icon.icns --target-arch universal2`. The workflow does all of
+this for you. To change the logo, replace `assets/logo-source.jpg` and run
+`python make_icons.py`.
 
 ## Notes
 

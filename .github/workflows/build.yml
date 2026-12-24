@@ -39,15 +39,15 @@ jobs:
 
       - name: Build app (Windows)
         if: runner.os == 'Windows'
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name LinuxUSBBuilder --hidden-import winusb --hidden-import linuxusb --hidden-import macusb --hidden-import systemusb --hidden-import usbcommon app.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name LinuxUSBBuilder --icon assets/icon.ico --add-data "assets;assets" --hidden-import winusb --hidden-import linuxusb --hidden-import macusb --hidden-import systemusb --hidden-import usbcommon app.py
 
       - name: Build app (Linux)
         if: runner.os == 'Linux'
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name LinuxUSBBuilder --hidden-import winusb --hidden-import linuxusb --hidden-import macusb --hidden-import systemusb --hidden-import usbcommon app.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name LinuxUSBBuilder --add-data "assets:assets" --hidden-import winusb --hidden-import linuxusb --hidden-import macusb --hidden-import systemusb --hidden-import usbcommon app.py
 
       - name: Build app (macOS)
         if: runner.os == 'macOS'
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --target-arch universal2 --name LinuxUSBBuilder --hidden-import winusb --hidden-import linuxusb --hidden-import macusb --hidden-import systemusb --hidden-import usbcommon app.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --target-arch universal2 --name LinuxUSBBuilder --icon assets/icon.icns --add-data "assets:assets" --hidden-import winusb --hidden-import linuxusb --hidden-import macusb --hidden-import systemusb --hidden-import usbcommon app.py
 
       - name: Smoke test the lookups (Linux/macOS)
         if: runner.os != 'Windows'

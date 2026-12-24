@@ -43,6 +43,7 @@ def _app_dir() -> Path:
 CACHE_DIR = _app_dir() / "cache"
 ISO_CACHE = CACHE_DIR / "iso"
 VENTOY_CACHE = CACHE_DIR / "ventoy"
+CUSTOM_DISTROS_FILE = _app_dir() / "custom_distros.json"
 
 USB_OVERHEAD_BYTES = 256 * 1024 * 1024  # boot loader and filesystem need some space
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -217,12 +218,14 @@ def ensure_iso(info: IsoInfo, log: Log, status: Status, progress: Progress, canc
         path.unlink(missing_ok=True)
 
     status(f"Downloading {info.filename} ...")
+    if not info.sha256:
+        log(f"No SHA256 was given for {info.filename}. The checksum check is skipped for this file.")
 
     def on_bytes(done: int, total: int) -> None:
         progress(100.0 * done / total if total else 0.0)
 
     try:
-        download_file(info.url, path, info.sha256, on_bytes, cancel)
+        download_file(info.url, path, info.sha256 or None, on_bytes, cancel)
     except Cancelled:
         raise
     except DownloadError as exc:
