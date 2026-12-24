@@ -177,6 +177,7 @@ assets/logos/     one small PNG per distro, shown next to the distro name
 custom_distros.json  your own ISO links (created when you add one)
 cache/            downloaded ISOs and Ventoy
 LICENSE           MIT license text
+THIRD_PARTY_NOTICES.md  licenses of the parts bundled into the prebuilt apps
 ```
 
 The cache folder sits next to the app: next to `LinuxUSBBuilder.exe` on Windows,
@@ -235,7 +236,12 @@ This app is under the MIT License (see `LICENSE`). You can use, change and
 share it, also in closed-source work, as long as the copyright notice and the
 license text stay with it. There is no warranty.
 
+The Linux tar and the macOS zip include `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+Both files are also on the Releases page, next to the Windows exe.
+`THIRD_PARTY_NOTICES.md` lists the third-party parts inside the prebuilt apps
+(Python, Tcl/Tk and PyInstaller) and their licenses.
+
 Ventoy and the distro ISOs are not part of this repository. The app downloads
 them from their own sites at run time, and each one keeps its own license.
-Distro names and logos belong to their projects and are used only to name
-them in the app.
+Distro names and logos (`assets/logos/`) belong to their projects and are not
+covered by the MIT license.

@@ -58,15 +58,18 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           chmod +x dist/LinuxUSBBuilder
-          tar -czf LinuxUSBBuilder-linux-x86_64.tar.gz -C dist LinuxUSBBuilder
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/
+          tar -czf LinuxUSBBuilder-linux-x86_64.tar.gz -C dist LinuxUSBBuilder LICENSE THIRD_PARTY_NOTICES.md
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
           if [ -d dist/LinuxUSBBuilder.app ]; then
+            cp LICENSE THIRD_PARTY_NOTICES.md dist/LinuxUSBBuilder.app/Contents/Resources/
             ditto -c -k --keepParent dist/LinuxUSBBuilder.app LinuxUSBBuilder-macos.zip
           else
-            ditto -c -k --keepParent dist/LinuxUSBBuilder LinuxUSBBuilder-macos.zip
+            cp LICENSE THIRD_PARTY_NOTICES.md dist/
+            (cd dist && zip -q ../LinuxUSBBuilder-macos.zip LinuxUSBBuilder LICENSE THIRD_PARTY_NOTICES.md)
           fi
 
       - name: Upload (Windows)
