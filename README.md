@@ -90,12 +90,17 @@ list scrolls (mouse wheel works); the USB stick, buttons and log stay visible.
 | antiX | Full (desktop), Core (small) | ftp.osuosl.org (antiX mirror) |
 | Puppy Linux | BookwormPup64 (64-bit) | distro.ibiblio.org |
 | Parrot OS | Home (everyday), Security (pentest) | deb.parrot.sh |
+| Tiny Core Linux | Tiny Core (64-bit desktop), Core (64-bit, no desktop), CorePlus (32-bit, more drivers and apps) | tinycorelinux.net |
 
 The app does not hardcode ISO versions. On start it reads each distro's own
 download page and finds the newest ISO, its size, and its SHA256 checksum. To add
 a built-in distro, add a resolver and an entry to `DISTROS` in `catalog.py`.
 To add a desktop or edition to an existing distro, add one `_v(...)` line to its
 variant tuple.
+
+All distros give a SHA256 checksum except Tiny Core Linux. Tiny Core publishes
+only MD5 checksums. For Tiny Core the app checks the MD5 checksum and the file
+size instead. The download is kept only when both match.
 
 ## Your own ISO
 
@@ -181,9 +186,9 @@ cancelled download leaves no partial file in the cache.
 python app.py --check
 ```
 
-This lists USB disks, looks up the newest ISO, size and checksum for every
-distro and every variant (desktop, edition, size), and finds the latest Ventoy
-release. It writes nothing.
+This lists USB disks, looks up the newest ISO, size and checksum (SHA256, or
+MD5 for Tiny Core) for every distro and every variant (desktop, edition, size),
+and finds the latest Ventoy release. It writes nothing.
 
 ## Build the apps
 

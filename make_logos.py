@@ -37,6 +37,8 @@ SOURCES: dict[str, tuple[str, tuple[int, int, int, int] | None]] = {
     "antix": ("https://antixlinux.com/wp-content/uploads/2017/03/logo_antiX-100x100.png", None),
     "puppy": ("https://distro.ibiblio.org/puppylinux/puppy-bookwormpup/puppylogo96.png", None),
     "parrot": ("https://parrotsec.org/favicon.png", None),
+    # Tiny Core's logo is the wordmark "tiny core". The disc that forms the "o" is the mark.
+    "tinycore": ("http://tinycorelinux.net/images/logo.png", (32, 0, 75, 58)),
 }
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LinuxUsbBuilder/1.1"}

@@ -85,6 +85,36 @@ def sha256_file(path: Path, progress: ProgressCB | None = None) -> str:
     return digest.hexdigest()
 
 
+def md5_file(path: Path, progress: ProgressCB | None = None) -> str:
+    """MD5 hash of a file on disk. Used for distros that publish only MD5 checksums."""
+    total = path.stat().st_size
+    digest = hashlib.md5()
+    done = 0
+    last = time.monotonic()
+    with open(path, "rb") as handle:
+        while True:
+            buf = handle.read(CHUNK * 4)
+            if not buf:
+                break
+            digest.update(buf)
+            done += len(buf)
+            now = time.monotonic()
+            if progress and now - last > 0.2:
+                last = now
+                progress(done, total)
+    return digest.hexdigest()
+
+
+def md5_from_text(text: str, filename: str) -> str:
+    """Find the MD5 for filename in a checksum text file ("<hash>  name" or "<hash> *name")."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        match = re.match(r"^([0-9a-fA-F]{32})\s+\*?(.+)$", line)
+        if match and match.group(2).strip() == filename:
+            return match.group(1).lower()
+    raise LookupError(f"No MD5 checksum found for {filename}")
+
+
 def sha_from_text(text: str, filename: str) -> str:
     """Find the SHA256 for filename in a checksum text file.
 
@@ -108,11 +138,13 @@ def download_file(
     expected_sha256: str | None = None,
     progress: ProgressCB | None = None,
     cancel: threading.Event | None = None,
+    expected_md5: str | None = None,
 ) -> None:
-    """Download url to dest, checking the SHA256 and the size before keeping it."""
+    """Download url to dest, checking the SHA256 or MD5 and the size before keeping it."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     digest = hashlib.sha256()
+    md5_digest = hashlib.md5() if expected_md5 else None
     done = 0
     total = 0
     try:
@@ -129,6 +161,8 @@ def download_file(
                     break
                 handle.write(buf)
                 digest.update(buf)
+                if md5_digest is not None:
+                    md5_digest.update(buf)
                 done += len(buf)
                 now = time.monotonic()
                 if progress and (now - last > 0.2 or done == total):
@@ -140,6 +174,8 @@ def download_file(
             raise DownloadError(f"Download is incomplete ({done} of {total} bytes).")
         if expected_sha256 and digest.hexdigest().lower() != expected_sha256.lower():
             raise DownloadError("The SHA256 checksum does not match. The download is corrupt or incomplete.")
+        if md5_digest is not None and md5_digest.hexdigest().lower() != expected_md5.lower():
+            raise DownloadError("The MD5 checksum does not match. The download is corrupt or incomplete.")
         part.replace(dest)
     except BaseException:
         part.unlink(missing_ok=True)

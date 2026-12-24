@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import unquote, urlsplit
 
-from http_util import fetch_text, final_url, head_size, sha_from_text
+from http_util import fetch_text, final_url, head_size, md5_from_text, sha_from_text
 
 FetchText = Callable[[str], str]
 HeadSize = Callable[[str], int]
@@ -44,7 +44,8 @@ class IsoInfo:
     filename: str
     url: str
     size: int
-    sha256: str  # "" when the distro entry has no checksum (custom ISOs only)
+    sha256: str  # "" when there is no SHA256 (Tiny Core uses MD5 only, custom ISOs may have neither)
+    md5: str = ""  # used only when sha256 is empty and the distro publishes MD5 (Tiny Core)
     menu_name: str = ""  # set by resolve_distro from the chosen variant
 
     @property
@@ -89,7 +90,9 @@ def _latest_versioned(files: list[str], pattern: str) -> tuple[str, str]:
     return best[1], best[2]
 
 
-def _info(distro: Distro, version: str, filename: str, url: str, sha256: str, head: HeadSize) -> IsoInfo:
+def _info(
+    distro: Distro, version: str, filename: str, url: str, sha256: str, head: HeadSize, md5: str = ""
+) -> IsoInfo:
     return IsoInfo(
         distro=distro,
         version=version,
@@ -97,6 +100,7 @@ def _info(distro: Distro, version: str, filename: str, url: str, sha256: str, he
         url=url,
         size=head(url),
         sha256=sha256,
+        md5=md5,
     )
 
 
@@ -421,6 +425,38 @@ def _antix(kind: str):
     return resolver
 
 
+def _tinycore(folder: str, prefix: str):
+    """Tiny Core Linux ISO on tinycorelinux.net.
+
+    folder: "x86_64" or "x86". prefix: "TinyCorePure64", "CorePure64" or "CorePlus".
+    Tiny Core publishes only MD5 checksums (.md5.txt), so the MD5 is used here.
+    """
+    root = "http://tinycorelinux.net/"
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        # The site has no folder index for releases. downloads.html links to each one
+        # (for example "17.x/x86/release/Core-current.iso"). Pick the highest version.
+        landing = fetch(root + "downloads.html")
+        found = re.findall(r'href="(\d+\.x)/(?:x86|x86_64)/release/', landing)
+        releases = sorted(set(found), key=_nums, reverse=True)
+        rx = rf"{re.escape(prefix)}-([\d.]+)\.iso"
+        for release in releases:
+            base = f"{root}{release}/{folder}/release/"
+            try:
+                links = _hrefs(fetch(base))
+            except Exception:
+                continue
+            isos = _matching(links, rx)
+            if not isos:
+                continue
+            filename, version = _latest_versioned(isos, rx)
+            md5 = md5_from_text(fetch(base + filename + ".md5.txt"), filename)
+            return _info(distro, version, filename, base + filename, "", head, md5=md5)
+        raise LookupError("No Tiny Core Linux ISO found")
+
+    return resolver
+
+
 # ---------------------------------------------------------------- Catalog
 
 
@@ -568,6 +604,17 @@ DISTROS: list[Distro] = [
         (
             _v("home", "Home (everyday)", _parrot("home"), "Parrot OS Home"),
             _v("security", "Security (pentest tools)", _parrot("security"), "Parrot OS Security"),
+        ),
+    ),
+    Distro(
+        "tinycore",
+        "Tiny Core Linux",
+        "Very small (about 25 MB). Tiny Core has a small desktop, Core has no desktop, CorePlus adds drivers and apps (32-bit).",
+        "http://tinycorelinux.net/",
+        (
+            _v("tinycore", "Tiny Core (64-bit desktop)", _tinycore("x86_64", "TinyCorePure64"), "Tiny Core"),
+            _v("core", "Core (64-bit, no desktop)", _tinycore("x86_64", "CorePure64"), "Tiny Core (Core, no desktop)"),
+            _v("coreplus", "CorePlus (32-bit, more drivers and apps)", _tinycore("x86", "CorePlus"), "Tiny Core (CorePlus)"),
         ),
     ),
 ]

@@ -25,6 +25,7 @@ from http_util import (
     download_file,
     fetch_text,
     final_url,
+    md5_file,
     sha256_file,
     sha_from_text,
 )
@@ -172,7 +173,8 @@ def _marker_path(iso_path: Path) -> Path:
 def _save_marker(iso_path: Path, info: IsoInfo) -> None:
     try:
         _marker_path(iso_path).write_text(
-            json.dumps({"sha256": info.sha256, "size": iso_path.stat().st_size}), encoding="utf-8"
+            json.dumps({"sha256": info.sha256, "md5": info.md5, "size": iso_path.stat().st_size}),
+            encoding="utf-8",
         )
     except OSError:
         pass
@@ -188,7 +190,11 @@ def cached_iso(info: IsoInfo) -> Path | None:
         return None
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
-        if data.get("sha256") == info.sha256 and data.get("size") == path.stat().st_size:
+        if (
+            data.get("sha256") == info.sha256
+            and data.get("md5", "") == info.md5
+            and data.get("size") == path.stat().st_size
+        ):
             return path
     except (OSError, ValueError):
         pass
@@ -203,11 +209,20 @@ def ensure_iso(info: IsoInfo, log: Log, status: Status, progress: Progress, canc
         return path
 
     ISO_CACHE.mkdir(parents=True, exist_ok=True)
+    # Most distros give a SHA256. Tiny Core gives only an MD5. Custom ISOs may give neither.
+    digest_kind = "sha256" if info.sha256 else ("md5" if info.md5 else "")
+    expected = info.sha256 if digest_kind == "sha256" else (info.md5 if digest_kind == "md5" else "")
     if path.exists():
         status(f"Checking the cached copy of {info.filename} ...")
-        intact = True
+        intact = False
         try:
-            intact = path.stat().st_size == info.size and sha256_file(path) == info.sha256
+            if digest_kind == "sha256":
+                actual = sha256_file(path)
+            elif digest_kind == "md5":
+                actual = md5_file(path)
+            else:
+                actual = ""
+            intact = bool(expected) and path.stat().st_size == info.size and actual == expected
         except OSError:
             intact = False
         if intact:
@@ -218,14 +233,14 @@ def ensure_iso(info: IsoInfo, log: Log, status: Status, progress: Progress, canc
         path.unlink(missing_ok=True)
 
     status(f"Downloading {info.filename} ...")
-    if not info.sha256:
-        log(f"No SHA256 was given for {info.filename}. The checksum check is skipped for this file.")
+    if not digest_kind:
+        log(f"No checksum was given for {info.filename}. The checksum check is skipped for this file.")
 
     def on_bytes(done: int, total: int) -> None:
         progress(100.0 * done / total if total else 0.0)
 
     try:
-        download_file(info.url, path, info.sha256 or None, on_bytes, cancel)
+        download_file(info.url, path, info.sha256 or None, on_bytes, cancel, expected_md5=info.md5 or None)
     except Cancelled:
         raise
     except DownloadError as exc:
@@ -233,7 +248,12 @@ def ensure_iso(info: IsoInfo, log: Log, status: Status, progress: Progress, canc
     except Exception as exc:
         raise BuildError(f"Download of {info.filename} failed: {exc}") from exc
     _save_marker(path, info)
-    log(f"Downloaded {info.filename} and checked its SHA256.")
+    if digest_kind == "sha256":
+        log(f"Downloaded {info.filename} and checked its SHA256.")
+    elif digest_kind == "md5":
+        log(f"Downloaded {info.filename} and checked its MD5.")
+    else:
+        log(f"Downloaded {info.filename}. Its checksum was not checked.")
     return path
 
 

@@ -877,7 +877,13 @@ def run_check() -> int:
             if info is not None:
                 ok += 1
                 emit(f"[ok] {distro.name} | {variant.label} -> {info.menu_label}")
-                emit(f"     {info.filename}  {builder.format_size(info.size)}  sha256 {info.sha256[:12] or '(none)'}...")
+                if info.sha256:
+                    checksum = f"sha256 {info.sha256[:12]}..."
+                elif info.md5:
+                    checksum = f"md5 {info.md5[:12]}..."
+                else:
+                    checksum = "no checksum"
+                emit(f"     {info.filename}  {builder.format_size(info.size)}  {checksum}")
                 emit(f"     {info.url}")
             else:
                 emit(f"[FAIL] {distro.id} | {variant.id}: {error}")
