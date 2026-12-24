@@ -52,12 +52,29 @@ def mono_family() -> str:
     return "DejaVu Sans Mono"
 
 
+class Lookup:
+    """State of one distro's newest-ISO lookup.
+
+    `token` is the number of the newest lookup for this distro (from one counter
+    for the whole app). A late answer with an old token is dropped, so an answer
+    for an earlier click or edit cannot win.
+    """
+
+    __slots__ = ("token", "pending", "failed", "info")
+
+    def __init__(self) -> None:
+        self.token = 0
+        self.pending = False
+        self.failed = False
+        self.info: IsoInfo | None = None
+
+
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.queue: queue.Queue = queue.Queue()
-        self.infos: dict[str, IsoInfo] = {}
-        self.failed: set[str] = set()
+        self.lookups: dict[str, Lookup] = {}
+        self.lookup_seq = 0
         self.distros: list[Distro] = []
         self.disk_vars: dict[str, tk.BooleanVar] = {}
         self.row_status: dict[str, ttk.Label] = {}
@@ -228,7 +245,8 @@ class App:
             style="Hint.TLabel",
         ).pack(side="left")
         ttk.Button(bar, text="Add custom ISO by URL...", command=self._open_custom_dialog).pack(side="right")
-        ttk.Button(bar, text="Check again", command=self._recheck_all).pack(side="right", padx=(0, 8))
+        self.recheck_btn = ttk.Button(bar, text="Check again", command=self._recheck_all)
+        self.recheck_btn.pack(side="right", padx=(0, 8))
 
         list_holder = ttk.Frame(distro_box)
         list_holder.pack(fill="both", expand=True)
@@ -366,6 +384,7 @@ class App:
         self.row_status[distro.id] = info_label
         self.row_frames[distro.id] = outer
         self.variant_choice[distro.id] = distro.default_variant
+        self.lookups[distro.id] = Lookup()
         return outer
 
     def _toggle_variants(self, distro_id: str) -> None:
@@ -418,14 +437,13 @@ class App:
         if distro is None:
             return
         current = self.variant_choice.get(distro_id)
-        if current is not None and current.id == variant.id and distro_id not in self.failed:
+        lookup = self.lookups.get(distro_id)
+        if current is not None and current.id == variant.id and not (lookup is not None and lookup.failed):
             # Same choice again: close the list and keep the result. After a failed
             # lookup it tries again instead.
             self._close_variant_panel(distro_id, variant)
             return
         self.variant_choice[distro_id] = variant
-        self.infos.pop(distro_id, None)
-        self.failed.discard(distro_id)
         self._close_variant_panel(distro_id, variant)
         label = self.row_status.get(distro_id)
         if label is not None:
@@ -551,8 +569,7 @@ class App:
             self.row_status.pop(distro_id, None)
             self.row_frames.pop(distro_id, None)
             self.variant_choice.pop(distro_id, None)
-            self.infos.pop(distro_id, None)
-            self.failed.discard(distro_id)
+            self.lookups.pop(distro_id, None)
         self.custom_entries = {}
         self.distros = [distro for distro in self.distros if not distro.id.startswith("custom-")]
         pairs, problems = catalog.load_custom(builder.CUSTOM_DISTROS_FILE)
@@ -570,10 +587,10 @@ class App:
 
     def _recheck_all(self) -> None:
         """Look up every distro again. Useful after a network error or for a new release."""
+        if self.busy:
+            return
         for distro in self.distros:
             variant = self.variant_choice[distro.id]
-            self.infos.pop(distro.id, None)
-            self.failed.discard(distro.id)
             label = self.row_status.get(distro.id)
             if label is not None:
                 label.configure(text="looking up the newest ISO ...", foreground="#555555")
@@ -582,14 +599,21 @@ class App:
         self._update_summary()
 
     def _start_resolve(self, distro: Distro, variant: Variant) -> None:
-        threading.Thread(target=self._resolve_one, args=(distro, variant), daemon=True).start()
+        lookup = self.lookups.setdefault(distro.id, Lookup())
+        self.lookup_seq += 1
+        lookup.token = self.lookup_seq
+        lookup.pending = True
+        lookup.failed = False
+        lookup.info = None
+        token = lookup.token
+        threading.Thread(target=self._resolve_one, args=(distro, variant, token), daemon=True).start()
 
-    def _resolve_one(self, distro: Distro, variant: Variant) -> None:
+    def _resolve_one(self, distro: Distro, variant: Variant, token: int) -> None:
         try:
             info = resolve_distro(distro, variant)
-            self.queue.put(("resolved", distro.id, variant.id, info, None))
+            self.queue.put(("resolved", distro.id, variant.id, token, info, None))
         except Exception as exc:
-            self.queue.put(("resolved", distro.id, variant.id, None, f"{type(exc).__name__}: {exc}"))
+            self.queue.put(("resolved", distro.id, variant.id, token, None, f"{type(exc).__name__}: {exc}"))
 
     def _refresh_drives(self) -> None:
         if not systemusb.supported():
@@ -629,17 +653,24 @@ class App:
         if not chosen:
             text = "No distros selected yet."
         else:
-            known = [self.infos[d.id] for d in chosen if d.id in self.infos]
-            failed = [d for d in chosen if d.id in self.failed]
-            pending = [d for d in chosen if d.id not in self.infos and d.id not in self.failed]
-            total = sum(info.size for info in known)
+            known = failed = pending = 0
+            total = 0
+            for distro in chosen:
+                lookup = self.lookups.get(distro.id)
+                if lookup is None or lookup.pending:
+                    pending += 1
+                elif lookup.failed:
+                    failed += 1
+                elif lookup.info is not None:
+                    known += 1
+                    total += lookup.info.size
             text = f"{len(chosen)} selected"
             if known:
                 text += f" · about {builder.format_size(total)} to download"
             if pending:
                 text += " · checking the rest ..."
             if failed:
-                text += f" · {len(failed)} lookup(s) failed"
+                text += f" · {failed} lookup{'s' if failed != 1 else ''} failed"
         if disk:
             text += f" · USB stick capacity {builder.format_size(disk.size)}"
         self.summary_var.set(text)
@@ -673,7 +704,8 @@ class App:
         total = 0
         all_known = True
         for distro, _variant in selections:
-            info = self.infos.get(distro.id)
+            lookup = self.lookups.get(distro.id)
+            info = lookup.info if lookup is not None else None
             if info is None:
                 all_known = False
             else:
@@ -742,11 +774,15 @@ class App:
         self.cancel_event.clear()
         self.okay_btn.configure(state="disabled")
         self.cancel_btn.configure(state="normal", text="Cancel")
+        self.recheck_btn.configure(state="disabled")
         self.progress["value"] = 0
         self._append_log(f"Starting build on {disk.label}.")
-        threading.Thread(target=self._build_worker, args=(disk, selections), daemon=True).start()
+        # Take the lookup results here on the window thread; lookups keep changing
+        # in the background while the build runs.
+        known = {distro_id: lookup.info for distro_id, lookup in self.lookups.items() if lookup.info is not None}
+        threading.Thread(target=self._build_worker, args=(disk, selections, known), daemon=True).start()
 
-    def _build_worker(self, disk, selections: list[tuple[Distro, Variant]]) -> None:
+    def _build_worker(self, disk, selections: list[tuple[Distro, Variant]], known: dict[str, IsoInfo]) -> None:
         def log(message: str) -> None:
             self.queue.put(("log", message))
 
@@ -760,7 +796,7 @@ class App:
                 self.queue.put(("progress", value))
 
         try:
-            infos = builder.build_usb(disk, selections, dict(self.infos), log, status, progress, self.cancel_event)
+            infos = builder.build_usb(disk, selections, known, log, status, progress, self.cancel_event)
             self.queue.put(("done", infos))
         except builder.Cancelled:
             self.queue.put(("cancelled", None))
@@ -785,15 +821,22 @@ class App:
     def _handle(self, event: tuple) -> None:
         kind, payload, *rest = event
         if kind == "resolved":
-            distro_id, variant_id, info, error = payload, rest[0], rest[1], rest[2]
+            distro_id, variant_id, token, info, error = payload, rest[0], rest[1], rest[2], rest[3]
             chosen = self.variant_choice.get(distro_id)
             label = self.row_status.get(distro_id)
-            if chosen is None or label is None or chosen.id != variant_id:
-                return  # a late answer for a variant that is no longer selected
+            lookup = self.lookups.get(distro_id)
+            if (
+                chosen is None
+                or label is None
+                or lookup is None
+                or chosen.id != variant_id
+                or lookup.token != token
+            ):
+                return  # a late answer for a variant, row or lookup that is no longer current
+            lookup.pending = False
             distro = self.distro_by_id(distro_id)
             if info is not None:
-                self.failed.discard(distro_id)
-                self.infos[distro_id] = info
+                lookup.info = info
                 parts = []
                 if distro is not None and len(distro.variants) > 1:
                     parts.append(chosen.label)
@@ -803,7 +846,8 @@ class App:
                 label.configure(text="  ·  ".join(parts), foreground="#2e6b2e")
             else:
                 # Keep the row short; the full error goes to the log.
-                self.failed.add(distro_id)
+                lookup.info = None
+                lookup.failed = True
                 label.configure(text="lookup failed", foreground="#a33")
                 name = distro.name if distro is not None else distro_id
                 self._append_log(f"Lookup failed for {name} ({chosen.label}): {error}")
@@ -855,6 +899,7 @@ class App:
         self.busy = False
         self.okay_btn.configure(state="normal")
         self.cancel_btn.configure(state="disabled", text="Cancel")
+        self.recheck_btn.configure(state="normal")
 
     def _append_log(self, text: str) -> None:
         self.log_text.configure(state="normal")
