@@ -24,8 +24,9 @@ SOURCES: dict[str, tuple[str, tuple[int, int, int, int] | None]] = {
     "mint": ("https://linuxmint.com/favicon.ico", None),
     "fedora": ("https://fedoraproject.org/favicon.ico", None),
     "debian": ("https://www.debian.org/favicon.ico", None),
-    # The Arch logo on archlinux.org is a wordmark. Keep only the "A" mark on the left.
-    "arch": ("https://archlinux.org/static/logos/archlinux-logo-dark-90dpi.png", (0, 0, 110, 199)),
+    # The Arch logo on archlinux.org is a wordmark (600x199). The "A" mark is at x 23..173, y 17..182.
+    # Stop at x 173 to leave out the small TM mark next to it.
+    "arch": ("https://archlinux.org/static/logos/archlinux-logo-dark-90dpi.png", (23, 17, 173, 182)),
     "kali": ("https://www.kali.org/favicon.ico", None),
     "opensuse": ("https://www.opensuse.org/favicon.ico", None),
     # The round Void mark reads better at small sizes than the wordmark.
