@@ -176,6 +176,7 @@ assets/           app logo: logo-source.jpg, icon.png, icon.ico, icon.icns
 assets/logos/     one small PNG per distro, shown next to the distro name
 custom_distros.json  your own ISO links (created when you add one)
 cache/            downloaded ISOs and Ventoy
+LICENSE           MIT license text
 ```
 
 The cache folder sits next to the app: next to `LinuxUSBBuilder.exe` on Windows,
@@ -227,3 +228,14 @@ this for you. To change the logo, replace `assets/logo-source.jpg` and run
 - The macOS build is universal (Intel and Apple Silicon) and not notarized.
 - The Linux binary needs the Tk libraries (`python3-tk`) and `lsblk`, `mount`,
   and `pkexec` (usually part of PolicyKit) on the machine.
+
+## License
+
+This app is under the MIT License (see `LICENSE`). You can use, change and
+share it, also in closed-source work, as long as the copyright notice and the
+license text stay with it. There is no warranty.
+
+Ventoy and the distro ISOs are not part of this repository. The app downloads
+them from their own sites at run time, and each one keeps its own license.
+Distro names and logos belong to their projects and are used only to name
+them in the app.
