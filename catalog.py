@@ -450,7 +450,10 @@ def _tinycore(folder: str, prefix: str):
             if not isos:
                 continue
             filename, version = _latest_versioned(isos, rx)
-            md5 = md5_from_text(fetch(base + filename + ".md5.txt"), filename)
+            try:
+                md5 = md5_from_text(fetch(base + filename + ".md5.txt"), filename)
+            except Exception:
+                continue
             return _info(distro, version, filename, base + filename, "", head, md5=md5)
         raise LookupError("No Tiny Core Linux ISO found")
 
@@ -609,7 +612,7 @@ DISTROS: list[Distro] = [
     Distro(
         "tinycore",
         "Tiny Core Linux",
-        "Very small (about 25 MB). Tiny Core has a small desktop, Core has no desktop, CorePlus adds drivers and apps (32-bit).",
+        "Very small: Core about 26 MB (no desktop), Tiny Core 44 MB (small desktop), CorePlus 289 MB (32-bit).",
         "http://tinycorelinux.net/",
         (
             _v("tinycore", "Tiny Core (64-bit desktop)", _tinycore("x86_64", "TinyCorePure64"), "Tiny Core"),

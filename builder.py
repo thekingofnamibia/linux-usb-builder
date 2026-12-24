@@ -180,6 +180,15 @@ def _save_marker(iso_path: Path, info: IsoInfo) -> None:
         pass
 
 
+def _expected_digest(info: IsoInfo) -> tuple[str, str]:
+    """The one checksum to check for this ISO: SHA256 when given, else MD5, else none."""
+    if info.sha256:
+        return "sha256", info.sha256
+    if info.md5:
+        return "md5", info.md5
+    return "", ""
+
+
 def cached_iso(info: IsoInfo) -> Path | None:
     """Return the cached ISO when it exists and was already verified for this checksum."""
     path = ISO_CACHE / info.filename
@@ -210,8 +219,7 @@ def ensure_iso(info: IsoInfo, log: Log, status: Status, progress: Progress, canc
 
     ISO_CACHE.mkdir(parents=True, exist_ok=True)
     # Most distros give a SHA256. Tiny Core gives only an MD5. Custom ISOs may give neither.
-    digest_kind = "sha256" if info.sha256 else ("md5" if info.md5 else "")
-    expected = info.sha256 if digest_kind == "sha256" else (info.md5 if digest_kind == "md5" else "")
+    digest_kind, expected = _expected_digest(info)
     if path.exists():
         status(f"Checking the cached copy of {info.filename} ...")
         intact = False
@@ -240,7 +248,15 @@ def ensure_iso(info: IsoInfo, log: Log, status: Status, progress: Progress, canc
         progress(100.0 * done / total if total else 0.0)
 
     try:
-        download_file(info.url, path, info.sha256 or None, on_bytes, cancel, expected_md5=info.md5 or None)
+        # Pass only the chosen checksum, so an extra unused hash never blocks the download.
+        download_file(
+            info.url,
+            path,
+            info.sha256 if digest_kind == "sha256" else None,
+            on_bytes,
+            cancel,
+            expected_md5=info.md5 if digest_kind == "md5" else None,
+        )
     except Cancelled:
         raise
     except DownloadError as exc:

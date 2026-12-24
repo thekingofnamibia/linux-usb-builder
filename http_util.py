@@ -66,9 +66,9 @@ def head_size(url: str) -> int:
     raise LookupError(f"Could not read the file size for {url}")
 
 
-def sha256_file(path: Path, progress: ProgressCB | None = None) -> str:
+def _hash_file(path: Path, algorithm: str, progress: ProgressCB | None = None) -> str:
     total = path.stat().st_size
-    digest = hashlib.sha256()
+    digest = hashlib.new(algorithm)
     done = 0
     last = time.monotonic()
     with open(path, "rb") as handle:
@@ -83,26 +83,15 @@ def sha256_file(path: Path, progress: ProgressCB | None = None) -> str:
                 last = now
                 progress(done, total)
     return digest.hexdigest()
+
+
+def sha256_file(path: Path, progress: ProgressCB | None = None) -> str:
+    return _hash_file(path, "sha256", progress)
 
 
 def md5_file(path: Path, progress: ProgressCB | None = None) -> str:
     """MD5 hash of a file on disk. Used for distros that publish only MD5 checksums."""
-    total = path.stat().st_size
-    digest = hashlib.md5()
-    done = 0
-    last = time.monotonic()
-    with open(path, "rb") as handle:
-        while True:
-            buf = handle.read(CHUNK * 4)
-            if not buf:
-                break
-            digest.update(buf)
-            done += len(buf)
-            now = time.monotonic()
-            if progress and now - last > 0.2:
-                last = now
-                progress(done, total)
-    return digest.hexdigest()
+    return _hash_file(path, "md5", progress)
 
 
 def md5_from_text(text: str, filename: str) -> str:

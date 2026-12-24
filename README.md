@@ -102,6 +102,9 @@ All distros give a SHA256 checksum except Tiny Core Linux. Tiny Core publishes
 only MD5 checksums. For Tiny Core the app checks the MD5 checksum and the file
 size instead. The download is kept only when both match.
 
+Tiny Core's own site has no HTTPS, so Tiny Core ISOs download over plain HTTP.
+The MD5 and size checks still catch a damaged or incomplete download.
+
 ## Your own ISO
 
 Click **Add custom ISO by URL...** in the Distros bar and fill in:
@@ -159,7 +162,7 @@ stick when both entries are listed.
 app.py            Tkinter window, background work, --check
 builder.py        download ISOs, get Ventoy, copy ISOs, write ventoy.json
 catalog.py        distro list, ISO/checksum resolvers, custom distros
-http_util.py      HTTP fetch, SHA256 helpers, verified download
+http_util.py      HTTP fetch, SHA256/MD5 helpers, verified download
 systemusb.py      picks the backend for the running system
 winusb.py         Windows: admin, USB disks, Ventoy2Disk.exe, drive letter, flush
 linuxusb.py       Linux: root, lsblk disks, Ventoy2Disk.sh, mount/unmount
@@ -176,9 +179,10 @@ cache/            downloaded ISOs and Ventoy
 The cache folder sits next to the app: next to `LinuxUSBBuilder.exe` on Windows,
 next to the binary on Linux, and in `~/Library/Application Support/LinuxUsbBuilder`
 in the macOS app. Downloaded ISOs stay in `cache/iso/`. The next build reuses
-them when the file still matches the distro's current SHA256. Downloads go to
-`*.part` first and are kept only after the size and SHA256 pass. A failed or
-cancelled download leaves no partial file in the cache.
+them when the file still matches the distro's current checksum (SHA256, or MD5
+for Tiny Core). Downloads go to `*.part` first and are kept only after the size
+and checksum pass. A failed or cancelled download leaves no partial file in the
+cache.
 
 ## Check without touching a USB stick
 
