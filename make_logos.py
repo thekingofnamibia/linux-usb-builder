@@ -32,6 +32,10 @@ SOURCES: dict[str, tuple[str, tuple[int, int, int, int] | None]] = {
     "void": ("https://voidlinux.org/assets/img/favicon.png", None),
     "rocky": ("https://rockylinux.org/favicon.png", None),
     "nixos": ("https://nixos.org/favicon.ico", None),
+    "mx": ("https://github.com/MX-Linux.png", None),
+    "antix": ("https://antixlinux.com/wp-content/uploads/2017/03/logo_antiX-100x100.png", None),
+    "puppy": ("https://distro.ibiblio.org/puppylinux/puppy-bookwormpup/puppylogo96.png", None),
+    "parrot": ("https://parrotsec.org/favicon.png", None),
 }
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LinuxUsbBuilder/1.1"}

@@ -86,6 +86,10 @@ list scrolls (mouse wheel works); the USB stick, buttons and log stay visible.
 | Void Linux | XFCE (live desktop), Base (no desktop) | repo-default.voidlinux.org |
 | Rocky Linux | Minimal (small), DVD (full) | download.rockylinux.org |
 | NixOS | GNOME (graphical), Minimal (no desktop) | releases.nixos.org |
+| MX Linux | Xfce, KDE Plasma, Fluxbox | ftp.osuosl.org (MX mirror) |
+| antiX | Full (desktop), Core (small) | ftp.osuosl.org (antiX mirror) |
+| Puppy Linux | BookwormPup64 (64-bit) | distro.ibiblio.org |
+| Parrot OS | Home (everyday), Security (pentest) | deb.parrot.sh |
 
 The app does not hardcode ISO versions. On start it reads each distro's own
 download page and finds the newest ISO, its size, and its SHA256 checksum. To add

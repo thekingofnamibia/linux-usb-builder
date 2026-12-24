@@ -337,6 +337,90 @@ def _nixos(image: str):
     return resolver
 
 
+def _puppy(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+    """Puppy Linux BookwormPup64 (Debian-based, 64-bit) on the Puppy ibiblio mirror."""
+    base = "https://distro.ibiblio.org/puppylinux/puppy-bookwormpup/BookwormPup64/"
+    rx = r"BookwormPup64_([\d.]+)\.iso"
+    folders = sorted(_matching(_hrefs(fetch(base)), r"[\d.]+/"), key=_nums, reverse=True)
+    for folder in folders:
+        links = _hrefs(fetch(base + folder))
+        isos = _matching(links, rx)
+        if not isos:
+            continue
+        filename, version = _latest_versioned(isos, rx)
+        sha = ""
+        checksum_name = filename + "-checksum.txt"
+        if checksum_name in links:
+            try:
+                sha = sha_from_text(fetch(base + folder + checksum_name), filename)
+            except Exception:
+                sha = ""
+        return _info(distro, version, filename, base + folder + filename, sha, head)
+    raise LookupError("No Puppy Linux ISO found")
+
+
+def _parrot(edition: str):
+    """Parrot OS. edition: "home" (everyday) or "security" (pentest)."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = "https://deb.parrot.sh/parrot/iso/"
+        rx = rf"Parrot-{re.escape(edition)}-([\d.]+)_amd64\.iso"
+        folders = sorted(_matching(_hrefs(fetch(base)), r"\d+(?:\.\d+)*/"), key=_nums, reverse=True)
+        for folder in folders:
+            links = _hrefs(fetch(base + folder))
+            isos = _matching(links, rx)
+            if not isos:
+                continue
+            filename, version = _latest_versioned(isos, rx)
+            sha = ""
+            if "signed-hashes.txt" in links:
+                try:
+                    sha = sha_from_text(fetch(base + folder + "signed-hashes.txt"), filename)
+                except Exception:
+                    sha = ""
+            return _info(distro, version, filename, base + folder + filename, sha, head)
+        raise LookupError("No Parrot OS ISO found")
+
+    return resolver
+
+
+def _mx(folder: str):
+    """MX Linux on the OSU Open Source Lab mirror. folder: "Xfce", "KDE" or "Fluxbox"."""
+    token = "fluxbox" if folder == "Fluxbox" else folder
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = f"https://ftp.osuosl.org/pub/mxlinux-iso/MX/Final/{folder}/"
+        rx = rf"MX-([\d.]+)_{re.escape(token)}_x64\.iso"
+        isos = _matching(_hrefs(fetch(base)), rx)
+        if not isos:
+            raise LookupError("No MX Linux ISO found")
+        filename, version = _latest_versioned(isos, rx)
+        sha = sha_from_text(fetch(base + filename + ".sha256"), filename)
+        return _info(distro, version, filename, base + filename, sha, head)
+
+    return resolver
+
+
+def _antix(kind: str):
+    """antiX on the OSU Open Source Lab mirror. kind: "full" (desktop) or "core" (small)."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = "https://ftp.osuosl.org/pub/mxlinux-iso/ANTIX/Final/"
+        rx = rf"antiX-([\d.]+)_x64-{re.escape(kind)}\.iso"
+        folders = sorted(_matching(_hrefs(fetch(base)), r"antiX-[\d.]+/"), key=_nums, reverse=True)
+        for folder in folders:
+            links = _hrefs(fetch(base + folder))
+            isos = _matching(links, rx)
+            if not isos:
+                continue
+            filename, version = _latest_versioned(isos, rx)
+            sha = sha_from_text(fetch(base + folder + filename + ".sha256"), filename)
+            return _info(distro, version, filename, base + folder + filename, sha, head)
+        raise LookupError("No antiX ISO found")
+
+    return resolver
+
+
 # ---------------------------------------------------------------- Catalog
 
 
@@ -446,6 +530,44 @@ DISTROS: list[Distro] = [
         (
             _v("gnome", "GNOME (graphical)", _nixos("graphical"), "NixOS GNOME"),
             _v("minimal", "Minimal (no desktop)", _nixos("minimal"), "NixOS Minimal"),
+        ),
+    ),
+    Distro(
+        "mx",
+        "MX Linux",
+        "Light Debian-based desktop with Xfce or KDE.",
+        "https://mxlinux.org/",
+        (
+            _v("xfce", "Xfce (light)", _mx("Xfce"), "MX Linux Xfce"),
+            _v("kde", "KDE Plasma", _mx("KDE"), "MX Linux KDE"),
+            _v("fluxbox", "Fluxbox (very light)", _mx("Fluxbox"), "MX Linux Fluxbox"),
+        ),
+    ),
+    Distro(
+        "antix",
+        "antiX",
+        "Very light Debian-based system for old computers. No systemd.",
+        "https://antixlinux.com/",
+        (
+            _v("full", "Full (desktop)", _antix("full"), "antiX Full"),
+            _v("core", "Core (small, no desktop apps)", _antix("core"), "antiX Core"),
+        ),
+    ),
+    Distro(
+        "puppy",
+        "Puppy Linux",
+        "Very small and fast. Runs from RAM. BookwormPup64 is Debian-based.",
+        "https://puppylinux-woof-ce.github.io/",
+        (_v("bookwormpup64", "BookwormPup64 (64-bit)", _puppy, "Puppy Linux"),),
+    ),
+    Distro(
+        "parrot",
+        "Parrot OS",
+        "Security and privacy desktop. Home for daily use, Security for pentest.",
+        "https://parrotsec.org/",
+        (
+            _v("home", "Home (everyday)", _parrot("home"), "Parrot OS Home"),
+            _v("security", "Security (pentest tools)", _parrot("security"), "Parrot OS Security"),
         ),
     ),
 ]

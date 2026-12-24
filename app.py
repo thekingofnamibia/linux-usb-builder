@@ -137,7 +137,7 @@ class App:
             text="Pick the distros you want, pick a USB stick, then click Okay. "
             "The app downloads the ISOs and makes the stick bootable with a menu.",
             style="Subtitle.TLabel",
-            wraplength=760,
+            wraplength=900,
         ).pack(anchor="w", pady=(3, 0))
 
         if systemusb.supported() and not self.can_install_ventoy:
@@ -312,7 +312,7 @@ class App:
         self._update_summary()
 
     def _add_distro_row(self, distro: Distro, checked: bool = False) -> ttk.Frame:
-        outer = ttk.Frame(self.list_inner, padding=(8, 7, 10, 7), style="Card.TFrame")
+        outer = ttk.Frame(self.list_inner, padding=(8, 6, 10, 6), style="Card.TFrame")
         outer.pack(fill="x")
         outer.columnconfigure(1, weight=1)
 
@@ -355,8 +355,8 @@ class App:
 
         desc_text = distro.description
         if len(distro.variants) > 1:
-            desc_text += "  Click the arrow to pick the desktop, edition or size."
-        ttk.Label(outer, text=desc_text, style="Desc.TLabel", background="#ffffff").grid(
+            desc_text += "  Click the arrow to pick one."
+        ttk.Label(outer, text=desc_text, style="Desc.TLabel", background="#ffffff", wraplength=820, justify="left").grid(
             row=1, column=1, columnspan=3, sticky="w", pady=(1, 0)
         )
 
