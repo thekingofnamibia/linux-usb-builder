@@ -61,7 +61,9 @@ python app.py
 
 1. Tick the distros you want. Each row shows the distro logo, the newest version
    and its size. Use the small arrow next to a distro name to pick the desktop,
-   edition or size when there is more than one.
+   edition or size when there is more than one. If a lookup fails (for example
+   a network error), the row says `lookup failed`, the log shows the full error,
+   and **Check again** looks up every distro again.
 2. Pick your USB stick in the **Target** list. Click **Refresh** after you plug one in.
 3. Click **Okay — Build USB Stick** and confirm the warning.
 4. Wait. The app shows the steps: download ISOs, get Ventoy, install Ventoy

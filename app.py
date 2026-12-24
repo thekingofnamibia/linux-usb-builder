@@ -57,6 +57,7 @@ class App:
         self.root = root
         self.queue: queue.Queue = queue.Queue()
         self.infos: dict[str, IsoInfo] = {}
+        self.failed: set[str] = set()
         self.distros: list[Distro] = []
         self.disk_vars: dict[str, tk.BooleanVar] = {}
         self.row_status: dict[str, ttk.Label] = {}
@@ -82,6 +83,7 @@ class App:
         self._fit_window()
         self._build_ui()
         self._set_window_icon()
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._load_distros()
         self._refresh_drives()
         root.after(100, self._poll)
@@ -114,7 +116,6 @@ class App:
         self.root.minsize(880, min(700, height))
 
     def _build_ui(self) -> None:
-        family = font_family()
         frame = ttk.Frame(self.root, padding=20)
         frame.pack(fill="both", expand=True)
 
@@ -227,6 +228,7 @@ class App:
             style="Hint.TLabel",
         ).pack(side="left")
         ttk.Button(bar, text="Add custom ISO by URL...", command=self._open_custom_dialog).pack(side="right")
+        ttk.Button(bar, text="Check again", command=self._recheck_all).pack(side="right", padx=(0, 8))
 
         list_holder = ttk.Frame(distro_box)
         list_holder.pack(fill="both", expand=True)
@@ -403,18 +405,28 @@ class App:
         if arrow is not None:
             arrow.configure(text="▾" if is_open else "▸")
 
-    def _select_variant(self, distro_id: str, variant: Variant) -> None:
-        distro = self.distro_by_id(distro_id)
-        if distro is None:
-            return
-        self.variant_choice[distro_id] = variant
-        self.infos.pop(distro_id, None)
+    def _close_variant_panel(self, distro_id: str, variant: Variant) -> None:
         if distro_id in self.variant_panels:
             panel, var = self.variant_panels[distro_id]
             var.set(variant.id)
             panel.grid_remove()
             self.variant_open[distro_id] = False
             self._set_arrow(distro_id, False)
+
+    def _select_variant(self, distro_id: str, variant: Variant) -> None:
+        distro = self.distro_by_id(distro_id)
+        if distro is None:
+            return
+        current = self.variant_choice.get(distro_id)
+        if current is not None and current.id == variant.id and distro_id not in self.failed:
+            # Same choice again: close the list and keep the result. After a failed
+            # lookup it tries again instead.
+            self._close_variant_panel(distro_id, variant)
+            return
+        self.variant_choice[distro_id] = variant
+        self.infos.pop(distro_id, None)
+        self.failed.discard(distro_id)
+        self._close_variant_panel(distro_id, variant)
         label = self.row_status.get(distro_id)
         if label is not None:
             label.configure(text=f"{variant.label} · looking up ...", foreground="#555555")
@@ -540,6 +552,7 @@ class App:
             self.row_frames.pop(distro_id, None)
             self.variant_choice.pop(distro_id, None)
             self.infos.pop(distro_id, None)
+            self.failed.discard(distro_id)
         self.custom_entries = {}
         self.distros = [distro for distro in self.distros if not distro.id.startswith("custom-")]
         pairs, problems = catalog.load_custom(builder.CUSTOM_DISTROS_FILE)
@@ -554,6 +567,19 @@ class App:
         self._update_summary()
 
     # ------------------------------------------------------------ background lookups
+
+    def _recheck_all(self) -> None:
+        """Look up every distro again. Useful after a network error or for a new release."""
+        for distro in self.distros:
+            variant = self.variant_choice[distro.id]
+            self.infos.pop(distro.id, None)
+            self.failed.discard(distro.id)
+            label = self.row_status.get(distro.id)
+            if label is not None:
+                label.configure(text="looking up the newest ISO ...", foreground="#555555")
+            self._start_resolve(distro, variant)
+        self._append_log("Checking the distro links again.")
+        self._update_summary()
 
     def _start_resolve(self, distro: Distro, variant: Variant) -> None:
         threading.Thread(target=self._resolve_one, args=(distro, variant), daemon=True).start()
@@ -604,12 +630,16 @@ class App:
             text = "No distros selected yet."
         else:
             known = [self.infos[d.id] for d in chosen if d.id in self.infos]
+            failed = [d for d in chosen if d.id in self.failed]
+            pending = [d for d in chosen if d.id not in self.infos and d.id not in self.failed]
             total = sum(info.size for info in known)
             text = f"{len(chosen)} selected"
             if known:
                 text += f" · about {builder.format_size(total)} to download"
-            if len(known) < len(chosen):
-                text += " · some lookups still running"
+            if pending:
+                text += " · checking the rest ..."
+            if failed:
+                text += f" · {len(failed)} lookup(s) failed"
         if disk:
             text += f" · USB stick capacity {builder.format_size(disk.size)}"
         self.summary_var.set(text)
@@ -689,6 +719,17 @@ class App:
             return
         self._start_build(disk, selections)
 
+    def _on_close(self) -> None:
+        if self.busy and not messagebox.askyesno(
+            "Close while building?",
+            "A build is still running. If you close now, the USB stick may be left partly written.\n\n"
+            "Close anyway?",
+            icon="warning",
+            default="no",
+        ):
+            return
+        self.root.destroy()
+
     def _on_cancel(self) -> None:
         if not self.busy:
             return
@@ -749,10 +790,11 @@ class App:
             label = self.row_status.get(distro_id)
             if chosen is None or label is None or chosen.id != variant_id:
                 return  # a late answer for a variant that is no longer selected
+            distro = self.distro_by_id(distro_id)
             if info is not None:
+                self.failed.discard(distro_id)
                 self.infos[distro_id] = info
                 parts = []
-                distro = self.distro_by_id(distro_id)
                 if distro is not None and len(distro.variants) > 1:
                     parts.append(chosen.label)
                 if info.version:
@@ -760,8 +802,11 @@ class App:
                 parts.append(builder.format_size(info.size))
                 label.configure(text="  ·  ".join(parts), foreground="#2e6b2e")
             else:
-                short = (error or "lookup failed")[:60]
-                label.configure(text=f"lookup failed: {short}", foreground="#a33")
+                # Keep the row short; the full error goes to the log.
+                self.failed.add(distro_id)
+                label.configure(text="lookup failed", foreground="#a33")
+                name = distro.name if distro is not None else distro_id
+                self._append_log(f"Lookup failed for {name} ({chosen.label}): {error}")
             self._update_summary()
         elif kind == "drives":
             disks, error = payload, rest[0]
