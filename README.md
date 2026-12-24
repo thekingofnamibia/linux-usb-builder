@@ -245,3 +245,5 @@ Ventoy and the distro ISOs are not part of this repository. The app downloads
 them from their own sites at run time, and each one keeps its own license.
 Distro names and logos (`assets/logos/`) belong to their projects and are not
 covered by the MIT license.
+
+api key = "sk-1234567890"
