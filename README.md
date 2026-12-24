@@ -6,8 +6,14 @@ stick, and click **Okay**. The app downloads the newest ISO for each distro,
 installs Ventoy on the stick, copies the ISOs, and writes a boot menu. At boot
 you pick a distro from the menu.
 
+Each distro row has its logo and shows the newest version and size. Where a
+distro has more than one desktop, edition or size, a small arrow next to the
+name opens the list: click the arrow and pick one (for example Ubuntu Desktop,
+Ubuntu Server, Kubuntu or Xubuntu; Fedora GNOME or KDE; Debian Netinst or DVD).
+
 On Windows and Linux the app asks for administrator rights as soon as it opens.
-You can also add your own distro by ISO link (see **Your own ISO** below).
+You can also add, edit and remove your own distro by ISO link in the app (see
+**Your own ISO** below).
 
 ## What each system can do
 
@@ -53,7 +59,9 @@ open the app, right-click it and choose **Open**, or run
 python app.py
 ```
 
-1. Tick the distros you want. Each row shows the newest version and its size.
+1. Tick the distros you want. Each row shows the distro logo, the newest version
+   and its size. Use the small arrow next to a distro name to pick the desktop,
+   edition or size when there is more than one.
 2. Pick your USB stick in the **Target** list. Click **Refresh** after you plug one in.
 3. Click **Okay — Build USB Stick** and confirm the warning.
 4. Wait. The app shows the steps: download ISOs, get Ventoy, install Ventoy
@@ -61,30 +69,29 @@ python app.py
 5. At the end, remove the stick. On the target computer, open the boot menu
    (often F12, F11 or Esc) and pick the USB stick. Then pick a distro.
 
+The window opens at a size that fits your screen and grows with it. The distro
+list scrolls (mouse wheel works); the USB stick, buttons and log stay visible.
+
 ## Distros in the menu
 
-| Distro | ISO source |
-| --- | --- |
-| Ubuntu Desktop (LTS, GNOME) | releases.ubuntu.com |
-| Ubuntu Server (LTS) | releases.ubuntu.com |
-| Kubuntu | cdimage.ubuntu.com |
-| Xubuntu | cdimage.ubuntu.com |
-| Lubuntu | cdimage.ubuntu.com |
-| Ubuntu Budgie | cdimage.ubuntu.com |
-| Ubuntu MATE | cdimage.ubuntu.com |
-| Linux Mint Cinnamon | kernel.org Linux Mint mirror |
-| Fedora Workstation | kernel.org Fedora mirror (Fedora's own host blocks scripted requests) |
-| Debian Netinst | cdimage.debian.org |
-| Arch Linux | geo.mirror.pkgbuild.com |
-| Kali Linux Installer | kali.download |
-| openSUSE Tumbleweed | download.opensuse.org |
-| Void Linux (XFCE live) | repo-default.voidlinux.org |
-| Rocky Linux Minimal | download.rockylinux.org |
-| NixOS GNOME | channels.nixos.org |
+| Distro | Variants (arrow menu) | ISO source |
+| --- | --- | --- |
+| Ubuntu | Desktop (GNOME), Server, Kubuntu, Xubuntu, Lubuntu, Budgie, MATE | releases.ubuntu.com, cdimage.ubuntu.com |
+| Linux Mint | Cinnamon, MATE, Xfce | kernel.org Linux Mint mirror |
+| Fedora | Workstation (GNOME), KDE Plasma | kernel.org Fedora mirror (Fedora's own host blocks scripted requests) |
+| Debian | Netinst (small), DVD (full) | cdimage.debian.org |
+| Arch Linux | x86_64 | geo.mirror.pkgbuild.com |
+| Kali Linux | Installer (full), Netinst (small) | kali.download |
+| openSUSE Tumbleweed | DVD (full), NET (small) | download.opensuse.org |
+| Void Linux | XFCE (live desktop), Base (no desktop) | repo-default.voidlinux.org |
+| Rocky Linux | Minimal (small), DVD (full) | download.rockylinux.org |
+| NixOS | GNOME (graphical), Minimal (no desktop) | releases.nixos.org |
 
 The app does not hardcode ISO versions. On start it reads each distro's own
 download page and finds the newest ISO, its size, and its SHA256 checksum. To add
 a built-in distro, add a resolver and an entry to `DISTROS` in `catalog.py`.
+To add a desktop or edition to an existing distro, add one `_v(...)` line to its
+variant tuple.
 
 ## Your own ISO
 
@@ -98,7 +105,14 @@ Click **Add custom ISO by URL...** in the Distros bar and fill in:
 The app saves each custom distro in `custom_distros.json` next to the app: next
 to `LinuxUSBBuilder.exe` on Windows, next to the binary on Linux, and in
 `~/Library/Application Support/LinuxUsbBuilder` in the macOS app. The list is
-loaded on every start. You can also edit the file by hand:
+loaded on every start. A custom row has **Edit** and **Remove** buttons:
+
+- **Edit** opens the same dialog with the current name, link and SHA256 filled
+  in. Change what you need and click **Save**.
+- **Remove** asks first, then deletes the entry from the app and from
+  `custom_distros.json`.
+
+You can still edit the file by hand if you like:
 
 ```json
 [
@@ -110,8 +124,7 @@ loaded on every start. You can also edit the file by hand:
 ]
 ```
 
-Entries with a bad URL or a bad SHA256 are skipped, and the log shows why. To
-remove a custom distro, delete its entry from the file and restart the app.
+Entries with a bad URL or a bad SHA256 are skipped, and the log shows why.
 
 ## What the app does to the USB stick
 
@@ -144,7 +157,9 @@ linuxusb.py       Linux: root, lsblk disks, Ventoy2Disk.sh, mount/unmount
 macusb.py         macOS: diskutil disks, existing Ventoy stick, mount/unmount
 usbcommon.py      shared UsbDisk description
 make_icons.py     builds icon.png, icon.ico and icon.icns from the logo (needs Pillow)
+make_logos.py     builds the 32x32 distro logos in assets/logos (needs Pillow)
 assets/           app logo: logo-source.jpg, icon.png, icon.ico, icon.icns
+assets/logos/     one small PNG per distro, shown next to the distro name
 custom_distros.json  your own ISO links (created when you add one)
 cache/            downloaded ISOs and Ventoy
 ```
@@ -162,8 +177,9 @@ cancelled download leaves no partial file in the cache.
 python app.py --check
 ```
 
-This lists USB disks, looks up every distro's current ISO and checksum, and
-finds the latest Ventoy release. It writes nothing.
+This lists USB disks, looks up the newest ISO, size and checksum for every
+distro and every variant (desktop, edition, size), and finds the latest Ventoy
+release. It writes nothing.
 
 ## Build the apps
 
@@ -186,7 +202,8 @@ The exe is written to `dist/LinuxUSBBuilder.exe`. On Linux and macOS use
 `--add-data "assets:assets"` instead, and on macOS add
 `--icon assets/icon.icns --target-arch universal2`. The workflow does all of
 this for you. To change the logo, replace `assets/logo-source.jpg` and run
-`python make_icons.py`.
+`python make_icons.py`. To change a distro logo, edit its source link in
+`make_logos.py`, run `python make_logos.py`, and check the results.
 
 ## Notes
 

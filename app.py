@@ -1,7 +1,8 @@
 """Linux USB Stick Builder.
 
-Pick distros, pick a USB stick, click Okay. The app downloads the ISOs, installs
-Ventoy on the stick (Windows and Linux), copies the ISOs, and writes a boot menu.
+Pick distros (and their desktop or edition), pick a USB stick, click Okay. The
+app downloads the ISOs, installs Ventoy on the stick (Windows and Linux), copies
+the ISOs, and writes a boot menu.
 
 Run:  python app.py
 Check the distro links and USB list without building:  python app.py --check
@@ -26,13 +27,29 @@ except ImportError:  # headless systems: the --check mode still works
 import builder
 import catalog
 import systemusb
-from catalog import DISTROS, Distro, IsoInfo, resolve_distro
+from catalog import DISTROS, CustomEntry, Distro, IsoInfo, Variant, resolve_distro
 
 
 def resource_path(*parts: str) -> Path:
     """Path of a bundled file (assets, ...) in source runs and in PyInstaller builds."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return base.joinpath(*parts)
+
+
+def font_family() -> str:
+    if sys.platform == "win32":
+        return "Segoe UI"
+    if sys.platform == "darwin":
+        return "Helvetica Neue"
+    return "DejaVu Sans"
+
+
+def mono_family() -> str:
+    if sys.platform == "win32":
+        return "Consolas"
+    if sys.platform == "darwin":
+        return "Menlo"
+    return "DejaVu Sans Mono"
 
 
 class App:
@@ -43,6 +60,14 @@ class App:
         self.distros: list[Distro] = []
         self.disk_vars: dict[str, tk.BooleanVar] = {}
         self.row_status: dict[str, ttk.Label] = {}
+        self.row_frames: dict[str, ttk.Frame] = {}
+        self.variant_choice: dict[str, Variant] = {}
+        self.variant_panels: dict[str, tuple[ttk.Frame, tk.StringVar]] = {}
+        self.variant_open: dict[str, bool] = {}
+        self.arrow_buttons: dict[str, ttk.Button] = {}
+        self.custom_entries: dict[str, CustomEntry] = {}
+        self.custom_rows: list[ttk.Frame] = []
+        self.logo_images: dict[str, object] = {}
         self.disks: list = []
         self.busy = False
         self.cancel_event = threading.Event()
@@ -53,39 +78,67 @@ class App:
         self.can_install_ventoy = systemusb.supported() and systemusb.can_install_ventoy()
 
         root.title("Linux USB Stick Builder")
-        root.geometry("840x820")
-        root.minsize(720, 680)
+        self._setup_style()
+        self._fit_window()
         self._build_ui()
         self._set_window_icon()
         self._load_distros()
         self._refresh_drives()
         root.after(100, self._poll)
 
-    # ------------------------------------------------------------ UI
+    # ------------------------------------------------------------ window setup
+
+    def _setup_style(self) -> None:
+        family = font_family()
+        style = ttk.Style(self.root)
+        style.configure("Title.TLabel", font=(family, 18, "bold"))
+        style.configure("Subtitle.TLabel", font=(family, 10), foreground="#555555")
+        style.configure("Section.TLabelframe.Label", font=(family, 10, "bold"))
+        style.configure("Distro.TCheckbutton", font=(family, 11))
+        style.configure("Desc.TLabel", font=(family, 9), foreground="#777777")
+        style.configure("Info.TLabel", font=(family, 10), foreground="#555555")
+        style.configure("Hint.TLabel", font=(family, 9), foreground="#666666")
+        style.configure("Note.TLabel", font=(family, 10), foreground="#8a5a00")
+        style.configure("Arrow.TButton", padding=(6, 0, 6, 0))
+        style.configure("Okay.TButton", font=(family, 11, "bold"), padding=(14, 8))
+        style.configure("Variant.TRadiobutton", font=(family, 10))
+
+    def _fit_window(self) -> None:
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = min(1040, max(880, screen_w - 80))
+        height = min(980, max(600, screen_h - 90))
+        x = max(0, (screen_w - width) // 2)
+        y = max(0, (screen_h - height) // 2 - 20)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(880, min(700, height))
 
     def _build_ui(self) -> None:
-        frame = ttk.Frame(self.root, padding=16)
+        family = font_family()
+        frame = ttk.Frame(self.root, padding=20)
         frame.pack(fill="both", expand=True)
 
+        # Header with logo
         header = ttk.Frame(frame)
         header.pack(fill="x")
         icon_png = resource_path("assets", "icon.png")
         if icon_png.exists():
             try:
                 full = tk.PhotoImage(file=str(icon_png))
-                self._header_icon = full.subsample(4, 4)
-                ttk.Label(header, image=self._header_icon).pack(side="left", padx=(0, 12))
+                self._header_icon = full.subsample(8, 8)
+                ttk.Label(header, image=self._header_icon).pack(side="left", padx=(0, 14))
             except Exception:
                 pass
         title_box = ttk.Frame(header)
         title_box.pack(side="left", fill="x", expand=True)
-        ttk.Label(title_box, text="Linux USB Stick Builder", font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        ttk.Label(title_box, text="Linux USB Stick Builder", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             title_box,
             text="Pick the distros you want, pick a USB stick, then click Okay. "
             "The app downloads the ISOs and makes the stick bootable with a menu.",
-            wraplength=620,
-        ).pack(anchor="w", pady=(2, 0))
+            style="Subtitle.TLabel",
+            wraplength=760,
+        ).pack(anchor="w", pady=(3, 0))
 
         if systemusb.supported() and not self.can_install_ventoy:
             ttk.Label(
@@ -93,38 +146,62 @@ class App:
                 text="On this system Ventoy cannot be installed. Use a USB stick that already has "
                 "Ventoy on it (made once with the Windows or Linux app). This app adds or updates "
                 "the distros on it.",
-                wraplength=760,
-                foreground="#8a5a00",
-            ).pack(anchor="w", pady=(10, 0))
+                style="Note.TLabel",
+                wraplength=900,
+            ).pack(anchor="w", pady=(12, 0))
 
-        list_wrap = ttk.LabelFrame(frame, text="Distros", padding=8)
-        list_wrap.pack(fill="both", expand=True, pady=(12, 0))
-
-        list_bar = ttk.Frame(list_wrap)
-        list_bar.pack(fill="x", pady=(0, 6))
-        ttk.Button(list_bar, text="Add custom ISO by URL...", command=self._open_custom_dialog).pack(side="right")
-        ttk.Label(
-            list_bar,
-            text="Use your own ISO? Add its link. Custom ISOs are saved in custom_distros.json next to the app.",
-            foreground="#666666",
-        ).pack(side="left")
-
-        canvas = tk.Canvas(list_wrap, highlightthickness=0, height=250)
-        scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=canvas.yview)
-        self.list_inner = ttk.Frame(canvas)
-        self.list_inner.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=self.list_inner, anchor="nw")
-        canvas.configure(yscrollcommand=scroll.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-
-        target_title = (
-            "USB stick (all data on it will be erased)"
-            if self.can_install_ventoy
-            else "USB stick (must have Ventoy on it; ISOs with the same name are replaced)"
+        # Fixed blocks at the bottom, so a small screen only shrinks the distro list.
+        log_box = ttk.LabelFrame(frame, text=" Log ", padding=6)
+        log_box.pack(side="bottom", fill="x", pady=(14, 0))
+        log_scroll = ttk.Scrollbar(log_box, orient="vertical")
+        self.log_text = tk.Text(
+            log_box,
+            height=5,
+            wrap="word",
+            state="disabled",
+            relief="flat",
+            background="#f7f7f7",
+            font=(mono_family(), 9),
+            yscrollcommand=log_scroll.set,
         )
-        drive_box = ttk.LabelFrame(frame, text=target_title, padding=8)
-        drive_box.pack(fill="x", pady=(10, 0))
+        log_scroll.configure(command=self.log_text.yview)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        log_scroll.pack(side="right", fill="y")
+
+        if systemusb.supported() and systemusb.needs_admin() and not systemusb.is_admin():
+            banner = ttk.Frame(frame, padding=(0, 10, 0, 0))
+            banner.pack(side="bottom", fill="x")
+            ttk.Label(
+                banner,
+                text="This app needs administrator rights to write to the USB stick.",
+                style="Note.TLabel",
+            ).pack(side="left")
+            ttk.Button(banner, text="Restart as administrator", command=self._restart_as_admin).pack(side="right")
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="bottom", fill="x", pady=(12, 0))
+        self.okay_btn = ttk.Button(
+            buttons, text="Okay — Build USB Stick", command=self._on_okay, style="Okay.TButton", width=26
+        )
+        self.okay_btn.pack(side="left")
+        self.cancel_btn = ttk.Button(buttons, text="Cancel", command=self._on_cancel, state="disabled", width=12)
+        self.cancel_btn.pack(side="left", padx=(10, 0))
+
+        status_box = ttk.Frame(frame)
+        status_box.pack(side="bottom", fill="x", pady=(12, 0))
+        self.status_var = tk.StringVar(value="Ready.")
+        ttk.Label(status_box, textvariable=self.status_var, wraplength=900).pack(anchor="w", pady=(0, 5))
+        self.progress = ttk.Progressbar(status_box, mode="determinate", maximum=100.0)
+        self.progress.pack(fill="x")
+
+        # 2. USB stick
+        target_title = (
+            " 2 · Choose USB stick (all data on it will be erased) "
+            if self.can_install_ventoy
+            else " 2 · Choose USB stick (must have Ventoy on it; ISOs with the same name are replaced) "
+        )
+        drive_box = ttk.LabelFrame(frame, text=target_title, padding=(12, 8, 12, 10))
+        drive_box.pack(side="bottom", fill="x", pady=(14, 0))
         row = ttk.Frame(drive_box)
         row.pack(fill="x")
         ttk.Label(row, text="Target:").pack(side="left")
@@ -134,48 +211,59 @@ class App:
         self.drive_combo.bind("<<ComboboxSelected>>", lambda _event: self._update_summary())
         ttk.Button(row, text="Refresh", command=self._refresh_drives).pack(side="left")
         self.summary_var = tk.StringVar(value="Looking for USB sticks ...")
-        ttk.Label(drive_box, textvariable=self.summary_var, foreground="#444444", wraplength=760).pack(
-            anchor="w", pady=(6, 0)
+        ttk.Label(drive_box, textvariable=self.summary_var, style="Info.TLabel", wraplength=900).pack(
+            anchor="w", pady=(8, 0)
         )
 
-        self.status_var = tk.StringVar(value="Ready.")
-        ttk.Label(frame, textvariable=self.status_var, wraplength=760).pack(anchor="w", pady=(12, 4))
-        self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100.0)
-        self.progress.pack(fill="x")
+        # 1. Distros (expands to fill the room that is left)
+        distro_box = ttk.LabelFrame(frame, text=" 1 · Choose distros ", padding=(12, 8, 12, 10))
+        distro_box.pack(side="top", fill="both", expand=True, pady=(16, 0))
 
-        buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", pady=(10, 0))
-        self.okay_btn = ttk.Button(buttons, text="Okay — Build USB Stick", command=self._on_okay, width=26)
-        self.okay_btn.pack(side="left")
-        self.cancel_btn = ttk.Button(buttons, text="Cancel", command=self._on_cancel, state="disabled", width=12)
-        self.cancel_btn.pack(side="left", padx=(8, 0))
+        bar = ttk.Frame(distro_box)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Label(
+            bar,
+            text="Tick a distro. Use the arrow next to the name to pick the desktop, edition or size.",
+            style="Hint.TLabel",
+        ).pack(side="left")
+        ttk.Button(bar, text="Add custom ISO by URL...", command=self._open_custom_dialog).pack(side="right")
 
-        if systemusb.supported() and systemusb.needs_admin() and not systemusb.is_admin():
-            banner = ttk.Frame(frame, padding=(0, 8, 0, 0))
-            banner.pack(fill="x")
-            ttk.Label(
-                banner,
-                text="This app needs administrator rights to write to the USB stick.",
-                foreground="#a33",
-            ).pack(side="left")
-            ttk.Button(banner, text="Restart as administrator", command=self._restart_as_admin).pack(side="right")
-
-        log_box = ttk.LabelFrame(frame, text="Log", padding=4)
-        log_box.pack(fill="both", expand=True, pady=(10, 0))
-        log_scroll = ttk.Scrollbar(log_box, orient="vertical")
-        self.log_text = tk.Text(
-            log_box,
-            height=6,
-            wrap="word",
-            state="disabled",
-            relief="flat",
-            background="#f7f7f7",
-            font=("Consolas", 9),
-            yscrollcommand=log_scroll.set,
+        list_holder = ttk.Frame(distro_box)
+        list_holder.pack(fill="both", expand=True)
+        canvas = tk.Canvas(
+            list_holder,
+            highlightthickness=1,
+            highlightbackground="#d0d0d0",
+            background="#ffffff",
+            height=300,
         )
-        log_scroll.configure(command=self.log_text.yview)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        log_scroll.pack(side="right", fill="y")
+        scroll = ttk.Scrollbar(list_holder, orient="vertical", command=canvas.yview)
+        self.list_inner = ttk.Frame(canvas, padding=(2, 4))
+        self.list_inner.configure(style="Card.TFrame")
+        ttk.Style(self.root).configure("Card.TFrame", background="#ffffff")
+        self.list_inner.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=self.list_inner, anchor="nw")
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self._distro_canvas = canvas
+
+        def on_wheel(event) -> None:
+            pointer_x, pointer_y = self.root.winfo_pointerxy()
+            under = self.root.winfo_containing(pointer_x, pointer_y)
+            if under is None or not str(under).startswith(str(canvas)):
+                return
+            if getattr(event, "num", None) == 4:
+                step = -1
+            elif getattr(event, "num", None) == 5:
+                step = 1
+            else:
+                step = -1 if event.delta > 0 else 1
+            canvas.yview_scroll(step, "units")
+
+        self.root.bind_all("<MouseWheel>", on_wheel, add="+")
+        self.root.bind_all("<Button-4>", on_wheel, add="+")
+        self.root.bind_all("<Button-5>", on_wheel, add="+")
 
     def _set_window_icon(self) -> None:
         png = resource_path("assets", "icon.png")
@@ -193,64 +281,181 @@ class App:
                 except Exception:
                     pass
 
+    def _load_logo(self, key: str):
+        if key in self.logo_images:
+            return self.logo_images[key]
+        image = None
+        path = resource_path("assets", "logos", f"{key}.png")
+        if path.exists():
+            try:
+                image = tk.PhotoImage(file=str(path))
+            except Exception:
+                image = None
+        self.logo_images[key] = image
+        return image
+
     # ------------------------------------------------------------ distro rows
 
-    def _load_distros(self) -> None:
-        custom, problems = catalog.load_custom_distros(builder.CUSTOM_DISTROS_FILE)
-        for problem in problems:
-            self._append_log(f"Custom distro problem: {problem}")
-        self.distros = [*DISTROS, *custom]
+    def distro_by_id(self, distro_id: str) -> Distro | None:
         for distro in self.distros:
-            self._add_distro_row(distro)
-        self._update_summary()
-        for distro in self.distros:
-            self._start_resolve(distro)
+            if distro.id == distro_id:
+                return distro
+        return None
 
-    def _add_distro_row(self, distro: Distro, checked: bool = False) -> None:
-        row = ttk.Frame(self.list_inner, padding=(2, 4))
-        row.pack(fill="x")
-        row.columnconfigure(0, weight=1)
+    def _load_distros(self) -> None:
+        for distro in DISTROS:
+            self.distros.append(distro)
+            self._add_distro_row(distro)
+        self._reload_custom(set())
+        for distro in DISTROS:
+            self._start_resolve(distro, distro.default_variant)
+        self._update_summary()
+
+    def _add_distro_row(self, distro: Distro, checked: bool = False) -> ttk.Frame:
+        outer = ttk.Frame(self.list_inner, padding=(8, 7, 10, 7), style="Card.TFrame")
+        outer.pack(fill="x")
+        outer.columnconfigure(1, weight=1)
+
+        logo_key = "custom" if distro.id.startswith("custom-") else distro.id
+        logo = self._load_logo(logo_key)
+        logo_label = ttk.Label(outer, image=logo, style="Card.TLabel") if logo is not None else ttk.Label(outer, text="    ", style="Card.TLabel")
+        logo_label.grid(row=0, column=0, rowspan=2, sticky="n", padx=(0, 12), pady=(2, 0))
+
+        top = ttk.Frame(outer, style="Card.TFrame")
+        top.grid(row=0, column=1, sticky="w")
         var = tk.BooleanVar(value=checked)
-        check = ttk.Checkbutton(row, text=distro.name, variable=var, command=self._update_summary)
-        check.grid(row=0, column=0, sticky="w")
-        info_label = ttk.Label(row, text="looking up the newest ISO ...", foreground="#666666")
-        info_label.grid(row=0, column=1, sticky="e")
-        ttk.Label(row, text=distro.description, foreground="#777777", font=("Segoe UI", 9)).grid(
-            row=1, column=0, columnspan=2, sticky="w", padx=(24, 0)
+        check = ttk.Checkbutton(
+            top, text=distro.name, variable=var, command=self._update_summary, style="Distro.TCheckbutton"
         )
+        check.pack(side="left")
+        if len(distro.variants) > 1:
+            arrow = ttk.Button(
+                top,
+                text="▸",
+                width=2,
+                takefocus=False,
+                command=lambda: self._toggle_variants(distro.id),
+                style="Arrow.TButton",
+            )
+            arrow.pack(side="left", padx=(8, 0))
+            self.arrow_buttons[distro.id] = arrow
+
+        info_label = ttk.Label(outer, text="looking up the newest ISO ...", style="Info.TLabel")
+        info_label.grid(row=0, column=2, sticky="e", padx=(12, 0))
+
+        if distro.id.startswith("custom-"):
+            actions = ttk.Frame(outer, style="Card.TFrame")
+            actions.grid(row=0, column=3, sticky="e", padx=(12, 0))
+            ttk.Button(
+                actions, text="Edit", width=5, takefocus=False, command=lambda: self._edit_custom(distro.id)
+            ).pack(side="left")
+            ttk.Button(
+                actions, text="Remove", width=8, takefocus=False, command=lambda: self._remove_custom(distro.id)
+            ).pack(side="left", padx=(6, 0))
+
+        desc_text = distro.description
+        if len(distro.variants) > 1:
+            desc_text += "  Click the arrow to pick the desktop, edition or size."
+        ttk.Label(outer, text=desc_text, style="Desc.TLabel", background="#ffffff").grid(
+            row=1, column=1, columnspan=3, sticky="w", pady=(1, 0)
+        )
+
         self.disk_vars[distro.id] = var
         self.row_status[distro.id] = info_label
+        self.row_frames[distro.id] = outer
+        self.variant_choice[distro.id] = distro.default_variant
+        return outer
 
-    def _open_custom_dialog(self) -> None:
+    def _toggle_variants(self, distro_id: str) -> None:
+        distro = self.distro_by_id(distro_id)
+        if distro is None or len(distro.variants) < 2:
+            return
+        if distro_id not in self.variant_panels:
+            outer = self.row_frames[distro_id]
+            panel = ttk.Frame(outer, padding=(2, 8, 0, 2), style="Card.TFrame")
+            panel.grid(row=2, column=1, columnspan=3, sticky="w")
+            var = tk.StringVar(value=self.variant_choice[distro_id].id)
+            for index, variant in enumerate(distro.variants):
+                radio = ttk.Radiobutton(
+                    panel,
+                    text=variant.label,
+                    value=variant.id,
+                    variable=var,
+                    command=lambda chosen=variant: self._select_variant(distro_id, chosen),
+                    style="Variant.TRadiobutton",
+                )
+                radio.grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 26), pady=2)
+            self.variant_panels[distro_id] = (panel, var)
+            self.variant_open[distro_id] = True
+            self._set_arrow(distro_id, True)
+            return
+        panel, _var = self.variant_panels[distro_id]
+        is_open = not self.variant_open.get(distro_id, False)
+        self.variant_open[distro_id] = is_open
+        if is_open:
+            panel.grid()
+        else:
+            panel.grid_remove()
+        self._set_arrow(distro_id, is_open)
+
+    def _set_arrow(self, distro_id: str, is_open: bool) -> None:
+        arrow = self.arrow_buttons.get(distro_id)
+        if arrow is not None:
+            arrow.configure(text="▾" if is_open else "▸")
+
+    def _select_variant(self, distro_id: str, variant: Variant) -> None:
+        distro = self.distro_by_id(distro_id)
+        if distro is None:
+            return
+        self.variant_choice[distro_id] = variant
+        self.infos.pop(distro_id, None)
+        if distro_id in self.variant_panels:
+            panel, var = self.variant_panels[distro_id]
+            var.set(variant.id)
+            panel.grid_remove()
+            self.variant_open[distro_id] = False
+            self._set_arrow(distro_id, False)
+        label = self.row_status.get(distro_id)
+        if label is not None:
+            label.configure(text=f"{variant.label} · looking up ...", foreground="#555555")
+        self._start_resolve(distro, variant)
+        self._update_summary()
+
+    # ------------------------------------------------------------ custom ISOs
+
+    def _open_custom_dialog(self, old_entry: CustomEntry | None = None) -> None:
+        editing = old_entry is not None
         dialog = tk.Toplevel(self.root)
-        dialog.title("Add custom ISO")
+        dialog.title("Edit custom ISO" if editing else "Add custom ISO")
         dialog.transient(self.root)
         dialog.resizable(False, False)
-        body = ttk.Frame(dialog, padding=16)
+        body = ttk.Frame(dialog, padding=18)
         body.pack(fill="both", expand=True)
 
-        ttk.Label(body, text="Add your own ISO by URL", font=("Segoe UI", 11, "bold")).grid(
-            row=0, column=0, columnspan=2, sticky="w"
-        )
+        ttk.Label(
+            body,
+            text="Edit your custom ISO" if editing else "Add your own ISO by URL",
+            font=(font_family(), 11, "bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(
             body,
             text="It is saved in custom_distros.json next to the app, so it stays in the list.",
             foreground="#666666",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 12))
 
-        ttk.Label(body, text="Name:").grid(row=2, column=0, sticky="w", pady=4)
-        name_var = tk.StringVar()
-        name_entry = ttk.Entry(body, textvariable=name_var, width=56)
-        name_entry.grid(row=2, column=1, sticky="we", padx=(8, 0), pady=4)
+        ttk.Label(body, text="Name:").grid(row=2, column=0, sticky="w", pady=5)
+        name_var = tk.StringVar(value=old_entry.name if old_entry else "")
+        name_entry = ttk.Entry(body, textvariable=name_var, width=58)
+        name_entry.grid(row=2, column=1, sticky="we", padx=(10, 0), pady=5)
 
-        ttk.Label(body, text="ISO URL:").grid(row=3, column=0, sticky="w", pady=4)
-        url_var = tk.StringVar()
-        url_entry = ttk.Entry(body, textvariable=url_var, width=56)
-        url_entry.grid(row=3, column=1, sticky="we", padx=(8, 0), pady=4)
+        ttk.Label(body, text="ISO URL:").grid(row=3, column=0, sticky="w", pady=5)
+        url_var = tk.StringVar(value=old_entry.url if old_entry else "")
+        url_entry = ttk.Entry(body, textvariable=url_var, width=58)
+        url_entry.grid(row=3, column=1, sticky="we", padx=(10, 0), pady=5)
 
-        ttk.Label(body, text="SHA256 (optional):").grid(row=4, column=0, sticky="w", pady=4)
-        sha_var = tk.StringVar()
-        ttk.Entry(body, textvariable=sha_var, width=56).grid(row=4, column=1, sticky="we", padx=(8, 0), pady=4)
+        ttk.Label(body, text="SHA256 (optional):").grid(row=4, column=0, sticky="w", pady=5)
+        sha_var = tk.StringVar(value=old_entry.sha256 if old_entry else "")
+        ttk.Entry(body, textvariable=sha_var, width=58).grid(row=4, column=1, sticky="we", padx=(10, 0), pady=5)
 
         ttk.Label(
             body,
@@ -258,7 +463,7 @@ class App:
             "Without it, the app cannot check that the download is complete and correct.",
             foreground="#777777",
             justify="left",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 10))
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 12))
 
         def submit(_event=None) -> None:
             try:
@@ -266,23 +471,24 @@ class App:
             except ValueError as exc:
                 messagebox.showwarning("Check the entry", str(exc), parent=dialog)
                 return
+            checked = self._checked_custom_urls()
             try:
-                catalog.add_custom_entry(builder.CUSTOM_DISTROS_FILE, entry)
-            except OSError as exc:
+                if old_entry is not None:
+                    catalog.update_custom_entry(builder.CUSTOM_DISTROS_FILE, old_entry, entry)
+                    checked.discard(old_entry.url)
+                else:
+                    catalog.add_custom_entry(builder.CUSTOM_DISTROS_FILE, entry)
+                checked.add(entry.url)
+            except (OSError, LookupError) as exc:
                 messagebox.showerror("Could not save", f"Could not save custom_distros.json: {exc}", parent=dialog)
                 return
-            index = sum(1 for item in self.distros if item.id.startswith("custom-"))
-            distro = catalog.custom_distro(entry, index)
-            self.distros.append(distro)
-            self._add_distro_row(distro, checked=True)
-            self._start_resolve(distro)
-            self._update_summary()
-            self._append_log(f"Added custom ISO '{entry.name}': {entry.url}")
+            self._append_log(("Updated" if editing else "Added") + f" custom ISO '{entry.name}': {entry.url}")
+            self._reload_custom(checked)
             dialog.destroy()
 
         buttons = ttk.Frame(body)
         buttons.grid(row=6, column=0, columnspan=2, sticky="e")
-        ttk.Button(buttons, text="Add", command=submit).pack(side="left")
+        ttk.Button(buttons, text="Save" if editing else "Add", command=submit).pack(side="left")
         ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="left", padx=(8, 0))
         dialog.bind("<Return>", submit)
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
@@ -292,17 +498,72 @@ class App:
         dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         name_entry.focus_set()
 
+    def _checked_custom_urls(self) -> set[str]:
+        urls: set[str] = set()
+        for distro_id, entry in self.custom_entries.items():
+            var = self.disk_vars.get(distro_id)
+            if var is not None and var.get():
+                urls.add(entry.url)
+        return urls
+
+    def _edit_custom(self, distro_id: str) -> None:
+        entry = self.custom_entries.get(distro_id)
+        if entry is not None:
+            self._open_custom_dialog(old_entry=entry)
+
+    def _remove_custom(self, distro_id: str) -> None:
+        entry = self.custom_entries.get(distro_id)
+        if entry is None:
+            return
+        if not messagebox.askyesno(
+            "Remove custom ISO?",
+            f"Remove '{entry.name}' from the app and from custom_distros.json?",
+        ):
+            return
+        checked = self._checked_custom_urls()
+        checked.discard(entry.url)
+        try:
+            catalog.remove_custom_entry(builder.CUSTOM_DISTROS_FILE, entry)
+        except (OSError, LookupError) as exc:
+            messagebox.showerror("Could not remove", str(exc))
+            return
+        self._append_log(f"Removed custom ISO '{entry.name}'.")
+        self._reload_custom(checked)
+
+    def _reload_custom(self, checked_urls: set[str]) -> None:
+        for row in self.custom_rows:
+            row.destroy()
+        self.custom_rows = []
+        for distro_id in [key for key in list(self.disk_vars) if key.startswith("custom-")]:
+            self.disk_vars.pop(distro_id, None)
+            self.row_status.pop(distro_id, None)
+            self.row_frames.pop(distro_id, None)
+            self.variant_choice.pop(distro_id, None)
+            self.infos.pop(distro_id, None)
+        self.custom_entries = {}
+        self.distros = [distro for distro in self.distros if not distro.id.startswith("custom-")]
+        pairs, problems = catalog.load_custom(builder.CUSTOM_DISTROS_FILE)
+        for problem in problems:
+            self._append_log(f"Custom distro problem: {problem}")
+        for distro, entry in pairs:
+            self.distros.append(distro)
+            self.custom_entries[distro.id] = entry
+            row = self._add_distro_row(distro, checked=entry.url in checked_urls)
+            self.custom_rows.append(row)
+            self._start_resolve(distro, distro.default_variant)
+        self._update_summary()
+
     # ------------------------------------------------------------ background lookups
 
-    def _start_resolve(self, distro: Distro) -> None:
-        threading.Thread(target=self._resolve_one, args=(distro,), daemon=True).start()
+    def _start_resolve(self, distro: Distro, variant: Variant) -> None:
+        threading.Thread(target=self._resolve_one, args=(distro, variant), daemon=True).start()
 
-    def _resolve_one(self, distro: Distro) -> None:
+    def _resolve_one(self, distro: Distro, variant: Variant) -> None:
         try:
-            info = resolve_distro(distro)
-            self.queue.put(("resolved", distro.id, info, None))
+            info = resolve_distro(distro, variant)
+            self.queue.put(("resolved", distro.id, variant.id, info, None))
         except Exception as exc:
-            self.queue.put(("resolved", distro.id, None, f"{type(exc).__name__}: {exc}"))
+            self.queue.put(("resolved", distro.id, variant.id, None, f"{type(exc).__name__}: {exc}"))
 
     def _refresh_drives(self) -> None:
         if not systemusb.supported():
@@ -344,7 +605,7 @@ class App:
         else:
             known = [self.infos[d.id] for d in chosen if d.id in self.infos]
             total = sum(info.size for info in known)
-            text = f"{len(chosen)} distro(s) selected"
+            text = f"{len(chosen)} selected"
             if known:
                 text += f" · about {builder.format_size(total)} to download"
             if len(known) < len(chosen):
@@ -366,8 +627,12 @@ class App:
             ):
                 self._restart_as_admin()
             return
-        distros = [distro for distro in self.distros if self.disk_vars[distro.id].get()]
-        if not distros:
+        selections = [
+            (distro, self.variant_choice[distro.id])
+            for distro in self.distros
+            if self.disk_vars[distro.id].get()
+        ]
+        if not selections:
             messagebox.showinfo("Pick a distro", "Tick at least one distro in the list.")
             return
         disk = self._selected_disk()
@@ -377,7 +642,7 @@ class App:
 
         total = 0
         all_known = True
-        for distro in distros:
+        for distro, _variant in selections:
             info = self.infos.get(distro.id)
             if info is None:
                 all_known = False
@@ -392,18 +657,28 @@ class App:
             return
 
         size_text = builder.format_size(total) if all_known and total else "size will be checked when the build starts"
+        chosen_lines = []
+        for distro, variant in selections[:12]:
+            line = f"  - {distro.name}"
+            if len(distro.variants) > 1:
+                line += f" — {variant.label}"
+            chosen_lines.append(line)
+        if len(selections) > 12:
+            chosen_lines.append(f"  ... and {len(selections) - 12} more")
+        chosen_text = "\n".join(chosen_lines)
+
         if self.can_install_ventoy:
             warning = (
                 f"This will ERASE the whole USB stick:\n\n    {disk.label}\n\n"
                 "All files on it will be lost.\n\n"
-                f"Then the app installs the boot loader and copies {len(distros)} ISO file(s) ({size_text}).\n\n"
-                "Continue?"
+                f"The app installs the boot loader and copies these {len(selections)} ISO file(s) ({size_text}):\n\n"
+                f"{chosen_text}\n\nContinue?"
             )
         else:
             warning = (
                 f"This writes the chosen ISOs to the Ventoy USB stick:\n\n    {disk.label}\n\n"
                 "The stick must already have Ventoy on it. Files on it with the same name are replaced.\n\n"
-                f"Add {len(distros)} ISO file(s) ({size_text}).\n\nContinue?"
+                f"Add {len(selections)} ISO file(s) ({size_text}):\n\n{chosen_text}\n\nContinue?"
             )
         if not messagebox.askokcancel(
             "Erase the USB stick?" if self.can_install_ventoy else "Write to the USB stick?",
@@ -412,7 +687,7 @@ class App:
             default="cancel",
         ):
             return
-        self._start_build(disk, distros)
+        self._start_build(disk, selections)
 
     def _on_cancel(self) -> None:
         if not self.busy:
@@ -421,16 +696,16 @@ class App:
         self.cancel_btn.configure(state="disabled")
         self.status_var.set("Cancelling after the current step ...")
 
-    def _start_build(self, disk, distros: list[Distro]) -> None:
+    def _start_build(self, disk, selections: list[tuple[Distro, Variant]]) -> None:
         self.busy = True
         self.cancel_event.clear()
         self.okay_btn.configure(state="disabled")
         self.cancel_btn.configure(state="normal", text="Cancel")
         self.progress["value"] = 0
         self._append_log(f"Starting build on {disk.label}.")
-        threading.Thread(target=self._build_worker, args=(disk, distros), daemon=True).start()
+        threading.Thread(target=self._build_worker, args=(disk, selections), daemon=True).start()
 
-    def _build_worker(self, disk, distros: list[Distro]) -> None:
+    def _build_worker(self, disk, selections: list[tuple[Distro, Variant]]) -> None:
         def log(message: str) -> None:
             self.queue.put(("log", message))
 
@@ -444,7 +719,7 @@ class App:
                 self.queue.put(("progress", value))
 
         try:
-            infos = builder.build_usb(disk, distros, dict(self.infos), log, status, progress, self.cancel_event)
+            infos = builder.build_usb(disk, selections, dict(self.infos), log, status, progress, self.cancel_event)
             self.queue.put(("done", infos))
         except builder.Cancelled:
             self.queue.put(("cancelled", None))
@@ -469,16 +744,23 @@ class App:
     def _handle(self, event: tuple) -> None:
         kind, payload, *rest = event
         if kind == "resolved":
-            distro_id, info, error = payload, rest[0], rest[1]
-            label = self.row_status[distro_id]
+            distro_id, variant_id, info, error = payload, rest[0], rest[1], rest[2]
+            chosen = self.variant_choice.get(distro_id)
+            label = self.row_status.get(distro_id)
+            if chosen is None or label is None or chosen.id != variant_id:
+                return  # a late answer for a variant that is no longer selected
             if info is not None:
                 self.infos[distro_id] = info
-                text = f"{builder.format_size(info.size)}"
+                parts = []
+                distro = self.distro_by_id(distro_id)
+                if distro is not None and len(distro.variants) > 1:
+                    parts.append(chosen.label)
                 if info.version:
-                    text = f"{info.version}  ·  {text}"
-                label.configure(text=text, foreground="#2e6b2e")
+                    parts.append(info.version)
+                parts.append(builder.format_size(info.size))
+                label.configure(text="  ·  ".join(parts), foreground="#2e6b2e")
             else:
-                short = (error or "lookup failed")[:70]
+                short = (error or "lookup failed")[:60]
                 label.configure(text=f"lookup failed: {short}", foreground="#a33")
             self._update_summary()
         elif kind == "drives":
@@ -562,7 +844,8 @@ def run_check() -> int:
         except Exception as exc:
             emit(f"usb disk list failed: {exc}")
 
-    custom_distros, custom_problems = catalog.load_custom_distros(builder.CUSTOM_DISTROS_FILE)
+    custom_pairs, custom_problems = catalog.load_custom(builder.CUSTOM_DISTROS_FILE)
+    custom_distros = [distro for distro, _entry in custom_pairs]
     emit("")
     emit("== Custom distros ==")
     emit(f"file: {builder.CUSTOM_DISTROS_FILE}")
@@ -573,28 +856,33 @@ def run_check() -> int:
     all_distros = [*DISTROS, *custom_distros]
 
     emit("")
-    emit("== Distros ==")
+    emit("== Distros and variants ==")
+    pairs: list[tuple[Distro, Variant]] = []
+    for distro in all_distros:
+        for variant in distro.variants:
+            pairs.append((distro, variant))
 
-    def one(distro: Distro):
+    def one(pair: tuple[Distro, Variant]):
+        distro, variant = pair
         try:
-            return distro.id, resolve_distro(distro), None
+            return distro, variant, resolve_distro(distro, variant), None
         except Exception as exc:
-            return distro.id, None, f"{type(exc).__name__}: {exc}"
+            return distro, variant, None, f"{type(exc).__name__}: {exc}"
 
     ok = 0
     with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = [pool.submit(one, distro) for distro in all_distros]
+        futures = [pool.submit(one, pair) for pair in pairs]
         for future in as_completed(futures):
-            distro_id, info, error = future.result()
+            distro, variant, info, error = future.result()
             if info is not None:
                 ok += 1
-                emit(f"[ok] {info.menu_label}")
+                emit(f"[ok] {distro.name} | {variant.label} -> {info.menu_label}")
                 emit(f"     {info.filename}  {builder.format_size(info.size)}  sha256 {info.sha256[:12] or '(none)'}...")
                 emit(f"     {info.url}")
             else:
-                emit(f"[FAIL] {distro_id}: {error}")
+                emit(f"[FAIL] {distro.id} | {variant.id}: {error}")
     emit("")
-    emit(f"{ok}/{len(all_distros)} distros resolved.")
+    emit(f"{ok}/{len(pairs)} variants resolved across {len(all_distros)} distros.")
 
     emit("")
     emit("== Ventoy ==")
@@ -610,7 +898,7 @@ def run_check() -> int:
         except Exception as exc:
             emit(f"[FAIL] Ventoy: {type(exc).__name__}: {exc}")
 
-    ok = ok == len(all_distros) and ventoy_ok and systemusb.supported()
+    ok_all = ok == len(pairs) and ventoy_ok and systemusb.supported()
     report = "\n".join(lines)
     if sys.stdout is not None:
         print(report)
@@ -621,7 +909,7 @@ def run_check() -> int:
             (builder.CACHE_DIR / "check-report.txt").write_text(report + "\n", encoding="utf-8")
         except OSError:
             pass
-    return 0 if ok else 1
+    return 0 if ok_all else 1
 
 
 def main() -> int:

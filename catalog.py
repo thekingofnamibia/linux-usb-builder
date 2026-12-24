@@ -1,11 +1,11 @@
-"""List of Linux distros and the logic that finds each one's current ISO."""
+"""List of Linux distros, their variants (desktop / edition), and custom ISOs."""
 
 from __future__ import annotations
 
 import datetime
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 from urllib.parse import unquote, urlsplit
@@ -22,7 +22,19 @@ class Distro:
     name: str
     description: str
     homepage: str
-    resolver: Callable[["Distro", FetchText, HeadSize], "IsoInfo"]
+    variants: tuple["Variant", ...]
+
+    @property
+    def default_variant(self) -> "Variant":
+        return self.variants[0]
+
+
+@dataclass(frozen=True)
+class Variant:
+    id: str
+    label: str  # shown in the arrow list, for example "KDE Plasma"
+    resolver: Callable[[Distro, FetchText, HeadSize], "IsoInfo"]
+    menu_name: str = ""  # name shown in the boot menu; "" = the distro name
 
 
 @dataclass(frozen=True)
@@ -33,15 +45,18 @@ class IsoInfo:
     url: str
     size: int
     sha256: str  # "" when the distro entry has no checksum (custom ISOs only)
+    menu_name: str = ""  # set by resolve_distro from the chosen variant
 
     @property
     def menu_label(self) -> str:
-        return f"{self.distro.name} {self.version}".strip()
+        return f"{self.menu_name or self.distro.name} {self.version}".strip()
 
 
-def resolve_distro(distro: Distro) -> IsoInfo:
-    """Look up the newest ISO for this distro on the distro's own download site."""
-    return distro.resolver(distro, fetch_text, head_size)
+def resolve_distro(distro: Distro, variant: Variant | None = None) -> IsoInfo:
+    """Look up the newest ISO for this distro variant on the distro's own download site."""
+    chosen = variant or distro.default_variant
+    info = chosen.resolver(distro, fetch_text, head_size)
+    return replace(info, menu_name=chosen.menu_name or distro.name)
 
 
 def _hrefs(html: str) -> list[str]:
@@ -85,10 +100,13 @@ def _info(distro: Distro, version: str, filename: str, url: str, sha256: str, he
     )
 
 
-def _ubuntu(flavor: str, label_suffix: str = ""):
-    """Resolver for Ubuntu LTS releases. flavor is "desktop" or "live-server"."""
+# ---------------------------------------------------------------- Resolvers
 
-    def resolve(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+
+def _ubuntu(flavor: str, label_suffix: str = ""):
+    """Ubuntu LTS releases on releases.ubuntu.com. flavor is "desktop" or "live-server"."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
         base = "https://releases.ubuntu.com/"
         folders = sorted(_matching(_hrefs(fetch(base)), r"\d{2}\.04(?:\.\d+)?/"), key=_nums, reverse=True)
         for folder in folders:
@@ -103,13 +121,13 @@ def _ubuntu(flavor: str, label_suffix: str = ""):
             return _info(distro, version, filename, url, sha, head)
         raise LookupError("No Ubuntu ISO folder found")
 
-    return resolve
+    return resolver
 
 
 def _ubuntu_flavour(flavour: str, label_suffix: str = " LTS"):
-    """Resolver for Ubuntu flavours on cdimage.ubuntu.com (Kubuntu, Xubuntu, ...)."""
+    """Ubuntu flavours on cdimage.ubuntu.com (Kubuntu, Xubuntu, ...)."""
 
-    def resolve(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
         base = f"https://cdimage.ubuntu.com/{flavour}/releases/"
         folders = sorted(_matching(_hrefs(fetch(base)), r"\d{2}\.04(?:\.\d+)?/"), key=_nums, reverse=True)
         for folder in folders:
@@ -129,47 +147,73 @@ def _ubuntu_flavour(flavour: str, label_suffix: str = " LTS"):
             return _info(distro, version, filename, listing + filename, sha, head)
         raise LookupError(f"No {flavour} ISO folder found")
 
-    return resolve
+    return resolver
 
 
-def _mint(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    base = "https://mirrors.edge.kernel.org/linuxmint/stable/"
-    folders = sorted(_matching(_hrefs(fetch(base)), r"\d+\.\d+/"), key=_nums, reverse=True)
-    for folder in folders:
-        isos = _matching(_hrefs(fetch(base + folder)), r"linuxmint-[\d.]+-cinnamon-64bit\.iso")
+def _mint(edition: str):
+    """Linux Mint editions on the kernel.org mirror. edition: cinnamon, mate or xfce."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = "https://mirrors.edge.kernel.org/linuxmint/stable/"
+        rx = rf"linuxmint-([\d.]+)-{re.escape(edition)}-64bit\.iso"
+        folders = sorted(_matching(_hrefs(fetch(base)), r"\d+\.\d+/"), key=_nums, reverse=True)
+        for folder in folders:
+            isos = _matching(_hrefs(fetch(base + folder)), rx)
+            if not isos:
+                continue
+            filename, version = _latest_versioned(isos, rx)
+            sha = sha_from_text(fetch(base + folder + "sha256sum.txt"), filename)
+            return _info(distro, version, filename, base + folder + filename, sha, head)
+        raise LookupError("No Linux Mint ISO folder found")
+
+    return resolver
+
+
+def _fedora(live_prefix: str):
+    """Fedora editions on the kernel.org mirror. live_prefix: "Workstation-Live" or "KDE-Desktop-Live"."""
+    family = live_prefix.split("-")[0]
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        # Fedora's own download host blocks scripted requests with a bot check, so use the kernel.org mirror.
+        base = "https://mirrors.edge.kernel.org/fedora/releases/"
+        rx = rf"Fedora-{re.escape(live_prefix)}-([\d.]+)-[\d.]+\.x86_64\.iso"
+        releases = sorted(_matching(_hrefs(fetch(base)), r"\d+/"), key=_nums, reverse=True)
+        for release in releases:
+            folder = f"{release}Workstation/x86_64/iso/" if family == "Workstation" else f"{release}{family}/x86_64/iso/"
+            try:
+                links = _hrefs(fetch(base + folder))
+            except Exception:
+                continue
+            isos = _matching(links, rf"Fedora-{re.escape(live_prefix)}-[\d.]+-[\d.]+\.x86_64\.iso")
+            checksums = [link for link in links if link.endswith("-CHECKSUM") and family in link]
+            if not isos or not checksums:
+                continue
+            filename, version = _latest_versioned(isos, rx)
+            sha = sha_from_text(fetch(base + folder + checksums[0]), filename)
+            return _info(distro, version, filename, base + folder + filename, sha, head)
+        raise LookupError("No Fedora ISO folder found")
+
+    return resolver
+
+
+def _debian(kind: str):
+    """Debian stable ISO. kind: "netinst" (small) or "dvd" (full offline)."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        if kind == "dvd":
+            base = "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/"
+            rx = r"debian-([\d.]+)-amd64-DVD-1\.iso"
+        else:
+            base = "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/"
+            rx = r"debian-([\d.]+)-amd64-netinst\.iso"
+        isos = _matching(_hrefs(fetch(base)), rx)
         if not isos:
-            continue
-        filename, version = _latest_versioned(isos, r"linuxmint-([\d.]+)-cinnamon-64bit\.iso")
-        sha = sha_from_text(fetch(base + folder + "sha256sum.txt"), filename)
-        return _info(distro, version, filename, base + folder + filename, sha, head)
-    raise LookupError("No Linux Mint ISO folder found")
+            raise LookupError("No Debian ISO found")
+        filename, version = _latest_versioned(isos, rx)
+        sha = sha_from_text(fetch(base + "SHA256SUMS"), filename)
+        return _info(distro, version, filename, base + filename, sha, head)
 
-
-def _fedora(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    # Fedora's own download host blocks scripted requests with a bot check, so use the kernel.org mirror.
-    base = "https://mirrors.edge.kernel.org/fedora/releases/"
-    releases = sorted(_matching(_hrefs(fetch(base)), r"\d+/"), key=_nums, reverse=True)
-    for release in releases:
-        folder = f"{release}Workstation/x86_64/iso/"
-        links = _hrefs(fetch(base + folder))
-        isos = _matching(links, r"Fedora-Workstation-Live-[\d.]+-[\d.]+\.x86_64\.iso")
-        checksums = _matching(links, r"Fedora-Workstation-.*-CHECKSUM")
-        if not isos or not checksums:
-            continue
-        filename, version = _latest_versioned(isos, r"Fedora-Workstation-Live-([\d.]+)-[\d.]+\.x86_64\.iso")
-        sha = sha_from_text(fetch(base + folder + checksums[0]), filename)
-        return _info(distro, version, filename, base + folder + filename, sha, head)
-    raise LookupError("No Fedora Workstation ISO folder found")
-
-
-def _debian(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    base = "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/"
-    isos = _matching(_hrefs(fetch(base)), r"debian-[\d.]+-amd64-netinst\.iso")
-    if not isos:
-        raise LookupError("No Debian netinst ISO found")
-    filename, version = _latest_versioned(isos, r"debian-([\d.]+)-amd64-netinst\.iso")
-    sha = sha_from_text(fetch(base + "SHA256SUMS"), filename)
-    return _info(distro, version, filename, base + filename, sha, head)
+    return resolver
 
 
 def _arch(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
@@ -182,201 +226,227 @@ def _arch(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
     return _info(distro, version, filename, base + filename, sha, head)
 
 
-def _kali(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    # The Kali mirror lists the full installer ISO. The live ISO is only a torrent there.
-    base = "https://kali.download/base-images/current/"
-    isos = _matching(_hrefs(fetch(base)), r"kali-linux-[\d.]+-installer-amd64\.iso")
-    if not isos:
-        raise LookupError("No Kali Linux installer ISO found")
-    filename, version = _latest_versioned(isos, r"kali-linux-([\d.]+)-installer-amd64\.iso")
-    sha = sha_from_text(fetch(base + "SHA256SUMS"), filename)
-    return _info(distro, version, filename, base + filename, sha, head)
+def _kali(kind: str):
+    """Kali installer ISO. kind: "full" or "netinst". The live ISO is only a torrent on the mirror."""
 
-
-def _opensuse(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    base = "https://download.opensuse.org/tumbleweed/iso/"
-    text = fetch(base + "openSUSE-Tumbleweed-DVD-x86_64-Current.iso.sha256").strip()
-    match = re.match(r"([0-9a-fA-F]{64})\s+(\S+)", text)
-    if not match:
-        raise LookupError("Could not read the openSUSE checksum file")
-    sha, filename = match.group(1).lower(), match.group(2)
-    snapshot = re.search(r"Snapshot(\d{4})(\d{2})(\d{2})", filename)
-    version = f"{snapshot.group(1)}-{snapshot.group(2)}-{snapshot.group(3)}" if snapshot else "Current"
-    return _info(distro, version, filename, base + filename, sha, head)
-
-
-def _void(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    base = "https://repo-default.voidlinux.org/live/current/"
-    isos = _matching(_hrefs(fetch(base)), r"void-live-x86_64-\d{8}-xfce\.iso")
-    if not isos:
-        raise LookupError("No Void Linux live ISO found")
-    filename, stamp = _latest_versioned(isos, r"void-live-x86_64-(\d{8})-xfce\.iso")
-    version = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}"
-    sha = sha_from_text(fetch(base + "sha256sum.txt"), filename)
-    return _info(distro, version, filename, base + filename, sha, head)
-
-
-def _rocky(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    base = "https://download.rockylinux.org/pub/rocky/"
-    majors = sorted(_matching(_hrefs(fetch(base)), r"\d+/"), key=_nums, reverse=True)
-    for major in majors:
-        folder = base + major + "isos/x86_64/"
-        try:
-            links = _hrefs(fetch(folder))
-        except Exception:
-            continue
-        isos = _matching(links, r"Rocky-[\d.]+-\d{8}\.\d+-x86_64-minimal\.iso")
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = "https://kali.download/base-images/current/"
+        suffix = "-netinst" if kind == "netinst" else ""
+        rx = rf"kali-linux-([\d.]+)-installer{suffix}-amd64\.iso"
+        isos = _matching(_hrefs(fetch(base)), rx)
         if not isos:
-            continue
-        filename, version = _latest_versioned(isos, r"Rocky-([\d.]+)-\d{8}\.\d+-x86_64-minimal\.iso")
-        sha = sha_from_text(fetch(folder + "CHECKSUM"), filename)
-        return _info(distro, version, filename, folder + filename, sha, head)
-    raise LookupError("No Rocky Linux minimal ISO found")
+            raise LookupError("No Kali Linux installer ISO found")
+        filename, version = _latest_versioned(isos, rx)
+        sha = sha_from_text(fetch(base + "SHA256SUMS"), filename)
+        return _info(distro, version, filename, base + filename, sha, head)
+
+    return resolver
 
 
-def _nixos(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
-    # NixOS has no "latest" folder listing. Use the stable release channel for this date.
-    today = datetime.date.today()
-    year, month = today.year, today.month
-    this_year, last_year = f"{year % 100:02d}", f"{(year - 1) % 100:02d}"
-    if month >= 12:
-        candidates = [f"{this_year}.11", f"{this_year}.05"]
-    elif month >= 6:
-        candidates = [f"{this_year}.05", f"{last_year}.11"]
-    else:
-        candidates = [f"{last_year}.11", f"{last_year}.05"]
-    for channel in candidates:
-        channel_url = f"https://channels.nixos.org/nixos-{channel}/latest-nixos-graphical-x86_64-linux.iso"
-        try:
-            url = final_url(channel_url)
-        except Exception:
-            continue
-        filename = url.rsplit("/", 1)[-1]
-        if not filename.endswith(".iso"):
-            continue
-        try:
-            text = fetch(url + ".sha256")
-        except Exception:
-            continue
-        match = re.match(r"([0-9a-fA-F]{64})\s+(\S+)", text.strip())
+def _opensuse(edition: str):
+    """openSUSE Tumbleweed. edition: "DVD" (full) or "NET" (small)."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = "https://download.opensuse.org/tumbleweed/iso/"
+        text = fetch(base + f"openSUSE-Tumbleweed-{edition}-x86_64-Current.iso.sha256").strip()
+        match = re.match(r"([0-9a-fA-F]{64})\s+(\S+)", text)
         if not match:
-            continue
-        return _info(distro, channel, filename, url, match.group(1).lower(), head)
-    raise LookupError("No NixOS release channel found")
+            raise LookupError("Could not read the openSUSE checksum file")
+        sha, filename = match.group(1).lower(), match.group(2)
+        snapshot = re.search(r"Snapshot(\d{4})(\d{2})(\d{2})", filename)
+        version = f"{snapshot.group(1)}-{snapshot.group(2)}-{snapshot.group(3)}" if snapshot else "Current"
+        return _info(distro, version, filename, base + filename, sha, head)
+
+    return resolver
+
+
+def _void(edition: str):
+    """Void Linux live ISO on the official current folder. edition: "xfce" or "base"."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = "https://repo-default.voidlinux.org/live/current/"
+        rx = rf"void-live-x86_64-(\d{{8}})-{re.escape(edition)}\.iso"
+        isos = _matching(_hrefs(fetch(base)), rx)
+        if not isos:
+            raise LookupError("No Void Linux live ISO found")
+        filename, stamp = _latest_versioned(isos, rx)
+        version = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}"
+        sha = sha_from_text(fetch(base + "sha256sum.txt"), filename)
+        return _info(distro, version, filename, base + filename, sha, head)
+
+    return resolver
+
+
+def _rocky(kind: str):
+    """Rocky Linux ISO. kind: "minimal" (small) or "dvd1" (full offline)."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        base = "https://download.rockylinux.org/pub/rocky/"
+        rx = rf"Rocky-([\d.]+)-\d{{8}}\.\d+-x86_64-{re.escape(kind)}\.iso"
+        majors = sorted(_matching(_hrefs(fetch(base)), r"\d+/"), key=_nums, reverse=True)
+        for major in majors:
+            folder = base + major + "isos/x86_64/"
+            try:
+                links = _hrefs(fetch(folder))
+            except Exception:
+                continue
+            isos = _matching(links, rx)
+            if not isos:
+                continue
+            filename, version = _latest_versioned(isos, rx)
+            sha = sha_from_text(fetch(folder + "CHECKSUM"), filename)
+            return _info(distro, version, filename, folder + filename, sha, head)
+        raise LookupError("No Rocky Linux ISO found")
+
+    return resolver
+
+
+def _nixos(image: str):
+    """NixOS stable release channel. image: "graphical" or "minimal"."""
+
+    def resolver(distro: Distro, fetch: FetchText, head: HeadSize) -> IsoInfo:
+        # NixOS has no "latest" folder listing. Use the stable release channel for this date.
+        today = datetime.date.today()
+        year, month = today.year, today.month
+        this_year, last_year = f"{year % 100:02d}", f"{(year - 1) % 100:02d}"
+        if month >= 12:
+            candidates = [f"{this_year}.11", f"{this_year}.05"]
+        elif month >= 6:
+            candidates = [f"{this_year}.05", f"{last_year}.11"]
+        else:
+            candidates = [f"{last_year}.11", f"{last_year}.05"]
+        for channel in candidates:
+            channel_url = f"https://channels.nixos.org/nixos-{channel}/latest-nixos-{image}-x86_64-linux.iso"
+            try:
+                url = final_url(channel_url)
+            except Exception:
+                continue
+            filename = url.rsplit("/", 1)[-1]
+            if not filename.endswith(".iso"):
+                continue
+            try:
+                text = fetch(url + ".sha256")
+            except Exception:
+                continue
+            match = re.match(r"([0-9a-fA-F]{64})\s+(\S+)", text.strip())
+            if not match:
+                continue
+            return _info(distro, channel, filename, url, match.group(1).lower(), head)
+        raise LookupError("No NixOS release channel found")
+
+    return resolver
+
+
+# ---------------------------------------------------------------- Catalog
+
+
+def _v(variant_id: str, label: str, resolver, menu_name: str = "") -> Variant:
+    return Variant(id=variant_id, label=label, resolver=resolver, menu_name=menu_name)
 
 
 DISTROS: list[Distro] = [
     Distro(
         "ubuntu",
-        "Ubuntu Desktop",
-        "Ubuntu LTS with the GNOME desktop. A good first Linux.",
+        "Ubuntu",
+        "Ubuntu LTS family: desktop, server and official flavours.",
         "https://ubuntu.com/desktop",
-        _ubuntu("desktop", " LTS"),
-    ),
-    Distro(
-        "ubuntu-server",
-        "Ubuntu Server",
-        "Ubuntu LTS for servers. No desktop, text installer.",
-        "https://ubuntu.com/server",
-        _ubuntu("live-server"),
-    ),
-    Distro(
-        "kubuntu",
-        "Kubuntu",
-        "Ubuntu LTS with the KDE Plasma desktop.",
-        "https://kubuntu.org/",
-        _ubuntu_flavour("kubuntu"),
-    ),
-    Distro(
-        "xubuntu",
-        "Xubuntu",
-        "Ubuntu LTS with the Xfce desktop. Light on old computers.",
-        "https://xubuntu.org/",
-        _ubuntu_flavour("xubuntu"),
-    ),
-    Distro(
-        "lubuntu",
-        "Lubuntu",
-        "Ubuntu LTS with the LXQt desktop. Very light.",
-        "https://lubuntu.me/",
-        _ubuntu_flavour("lubuntu"),
-    ),
-    Distro(
-        "ubuntu-budgie",
-        "Ubuntu Budgie",
-        "Ubuntu LTS with the Budgie desktop.",
-        "https://ubuntubudgie.org/",
-        _ubuntu_flavour("ubuntu-budgie"),
-    ),
-    Distro(
-        "ubuntu-mate",
-        "Ubuntu MATE",
-        "Ubuntu LTS with the MATE desktop. Classic layout.",
-        "https://ubuntu-mate.org/",
-        _ubuntu_flavour("ubuntu-mate"),
+        (
+            _v("desktop", "Desktop (GNOME)", _ubuntu("desktop", " LTS"), "Ubuntu Desktop"),
+            _v("server", "Server (no desktop)", _ubuntu("live-server"), "Ubuntu Server"),
+            _v("kubuntu", "Kubuntu (KDE Plasma)", _ubuntu_flavour("kubuntu"), "Kubuntu"),
+            _v("xubuntu", "Xubuntu (Xfce)", _ubuntu_flavour("xubuntu"), "Xubuntu"),
+            _v("lubuntu", "Lubuntu (LXQt)", _ubuntu_flavour("lubuntu"), "Lubuntu"),
+            _v("budgie", "Ubuntu Budgie", _ubuntu_flavour("ubuntu-budgie"), "Ubuntu Budgie"),
+            _v("mate", "Ubuntu MATE", _ubuntu_flavour("ubuntu-mate"), "Ubuntu MATE"),
+        ),
     ),
     Distro(
         "mint",
-        "Linux Mint Cinnamon",
+        "Linux Mint",
         "Ubuntu-based desktop that feels like Windows.",
         "https://linuxmint.com/",
-        _mint,
+        (
+            _v("cinnamon", "Cinnamon", _mint("cinnamon"), "Linux Mint Cinnamon"),
+            _v("mate", "MATE", _mint("mate"), "Linux Mint MATE"),
+            _v("xfce", "Xfce", _mint("xfce"), "Linux Mint Xfce"),
+        ),
     ),
     Distro(
         "fedora",
-        "Fedora Workstation",
-        "Newest GNOME desktop. Fast release cycle.",
+        "Fedora",
+        "Fast release cycle. Workstation with GNOME, or the KDE edition.",
         "https://fedoraproject.org/workstation/",
-        _fedora,
+        (
+            _v("gnome", "Workstation (GNOME)", _fedora("Workstation-Live"), "Fedora Workstation"),
+            _v("kde", "KDE Plasma", _fedora("KDE-Desktop-Live"), "Fedora KDE"),
+        ),
     ),
     Distro(
         "debian",
-        "Debian Netinst",
-        "Small installer. Downloads packages during setup.",
+        "Debian",
+        "Stable Linux for servers and desktops.",
         "https://www.debian.org/",
-        _debian,
+        (
+            _v("netinst", "Netinst (small)", _debian("netinst"), "Debian Netinst"),
+            _v("dvd", "DVD (full offline)", _debian("dvd"), "Debian DVD"),
+        ),
     ),
     Distro(
         "arch",
         "Arch Linux",
         "Rolling release. Install from the command line.",
         "https://archlinux.org/",
-        _arch,
+        (_v("x86_64", "x86_64", _arch),),
     ),
     Distro(
         "kali",
-        "Kali Linux Installer",
-        "Security and penetration testing tools. Full offline installer.",
+        "Kali Linux",
+        "Security and penetration testing tools.",
         "https://www.kali.org/",
-        _kali,
+        (
+            _v("full", "Installer (full offline)", _kali("full"), "Kali Linux Installer"),
+            _v("netinst", "Netinst (small)", _kali("netinst"), "Kali Linux Netinst"),
+        ),
     ),
     Distro(
         "opensuse",
         "openSUSE Tumbleweed",
         "Rolling release with KDE or GNOME.",
         "https://www.opensuse.org/",
-        _opensuse,
+        (
+            _v("dvd", "DVD (full offline)", _opensuse("DVD"), "openSUSE Tumbleweed DVD"),
+            _v("net", "NET (small)", _opensuse("NET"), "openSUSE Tumbleweed NET"),
+        ),
     ),
     Distro(
         "void",
         "Void Linux",
-        "Independent rolling release with the Xfce live desktop.",
+        "Independent rolling release.",
         "https://voidlinux.org/",
-        _void,
+        (
+            _v("xfce", "XFCE (live desktop)", _void("xfce"), "Void Linux XFCE"),
+            _v("base", "Base (live, no desktop)", _void("base"), "Void Linux Base"),
+        ),
     ),
     Distro(
         "rocky",
-        "Rocky Linux Minimal",
-        "Server Linux that follows Red Hat Enterprise Linux. Text installer.",
+        "Rocky Linux",
+        "Server Linux that follows Red Hat Enterprise Linux.",
         "https://rockylinux.org/",
-        _rocky,
+        (
+            _v("minimal", "Minimal (small)", _rocky("minimal"), "Rocky Linux Minimal"),
+            _v("dvd", "DVD (full offline)", _rocky("dvd1"), "Rocky Linux DVD"),
+        ),
     ),
     Distro(
         "nixos",
-        "NixOS GNOME",
-        "Declarative Linux distribution. GNOME live desktop.",
+        "NixOS",
+        "Declarative Linux distribution.",
         "https://nixos.org/",
-        _nixos,
+        (
+            _v("gnome", "GNOME (graphical)", _nixos("graphical"), "NixOS GNOME"),
+            _v("minimal", "Minimal (no desktop)", _nixos("minimal"), "NixOS Minimal"),
+        ),
     ),
 ]
 
@@ -422,21 +492,48 @@ def validate_custom(name: str, url: str, sha256: str = "") -> CustomEntry:
     return CustomEntry(name=name, url=url, sha256=sha)
 
 
-def load_custom_entries(path: Path) -> tuple[list[CustomEntry], list[str]]:
-    """Read custom_distros.json. Returns the good entries and a list of problems."""
+def _read_raw(path: Path) -> list:
     if not path.exists():
-        return [], []
+        return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return [], [f"Could not read {path.name}: {exc}"]
+    except (OSError, ValueError):
+        return []
     if isinstance(data, dict):
         data = data.get("distros", [])
-    if not isinstance(data, list):
+    return list(data) if isinstance(data, list) else []
+
+
+def _write_raw(path: Path, items: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _entry_dict(entry: CustomEntry) -> dict:
+    row = {"name": entry.name, "url": entry.url}
+    if entry.sha256:
+        row["sha256"] = entry.sha256
+    return row
+
+
+def _matches(item: dict, entry: CustomEntry) -> bool:
+    return (
+        str(item.get("name", "")).strip() == entry.name
+        and str(item.get("url", "")).strip() == entry.url
+        and str(item.get("sha256", "") or "").strip().lower() == entry.sha256
+    )
+
+
+def load_custom_entries(path: Path) -> tuple[list[CustomEntry], list[str]]:
+    """Read custom_distros.json. Returns the good entries and a list of problems."""
+    items = _read_raw(path)
+    if not path.exists():
+        return [], []
+    if not isinstance(items, list):
         return [], [f"{path.name} must contain a list of distros."]
     entries: list[CustomEntry] = []
     problems: list[str] = []
-    for index, item in enumerate(data):
+    for index, item in enumerate(items):
         if not isinstance(item, dict):
             problems.append(f"{path.name}: entry {index + 1} is not an object.")
             continue
@@ -454,17 +551,28 @@ def load_custom_entries(path: Path) -> tuple[list[CustomEntry], list[str]]:
 
 
 def add_custom_entry(path: Path, entry: CustomEntry) -> None:
-    """Add one entry to custom_distros.json, keeping the other good entries."""
-    entries, _problems = load_custom_entries(path)
-    entries.append(entry)
-    payload = []
-    for item in entries:
-        row = {"name": item.name, "url": item.url}
-        if item.sha256:
-            row["sha256"] = item.sha256
-        payload.append(row)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    items = _read_raw(path)
+    items.append(_entry_dict(entry))
+    _write_raw(path, items)
+
+
+def update_custom_entry(path: Path, old: CustomEntry, new: CustomEntry) -> None:
+    items = _read_raw(path)
+    for index, item in enumerate(items):
+        if isinstance(item, dict) and _matches(item, old):
+            items[index] = _entry_dict(new)
+            break
+    else:
+        raise LookupError("The custom distro was not found in custom_distros.json.")
+    _write_raw(path, items)
+
+
+def remove_custom_entry(path: Path, entry: CustomEntry) -> None:
+    items = _read_raw(path)
+    kept = [item for item in items if not (isinstance(item, dict) and _matches(item, entry))]
+    if len(kept) == len(items):
+        raise LookupError("The custom distro was not found in custom_distros.json.")
+    _write_raw(path, kept)
 
 
 def custom_distro(entry: CustomEntry, index: int) -> Distro:
@@ -481,16 +589,23 @@ def custom_distro(entry: CustomEntry, index: int) -> Distro:
             sha256=entry.sha256,
         )
 
+    variant = Variant(id="custom", label="Custom ISO", resolver=resolve)
     return Distro(
         id=f"custom-{index}",
         name=entry.name,
         description=f"Custom ISO from {host}",
         homepage=entry.url,
-        resolver=resolve,
+        variants=(variant,),
     )
 
 
-def load_custom_distros(path: Path) -> tuple[list[Distro], list[str]]:
-    """Return the custom distros from custom_distros.json and any problems found."""
+def load_custom(path: Path) -> tuple[list[tuple[Distro, CustomEntry]], list[str]]:
+    """Return (distro, entry) pairs from custom_distros.json and any problems found."""
     entries, problems = load_custom_entries(path)
-    return [custom_distro(entry, index) for index, entry in enumerate(entries)], problems
+    return [(custom_distro(entry, index), entry) for index, entry in enumerate(entries)], problems
+
+
+def load_custom_distros(path: Path) -> tuple[list[Distro], list[str]]:
+    """Return only the custom distros and any problems found."""
+    pairs, problems = load_custom(path)
+    return [distro for distro, _entry in pairs], problems

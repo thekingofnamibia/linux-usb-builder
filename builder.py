@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 import systemusb
-from catalog import Distro, IsoInfo, resolve_distro
+from catalog import Distro, IsoInfo, Variant, resolve_distro
 from http_util import (
     Cancelled,
     DownloadError,
@@ -321,32 +321,32 @@ def write_boot_menu(usb_root: Path, infos: list[IsoInfo], log: Log) -> None:
 
 def build_usb(
     disk: UsbDisk,
-    distros: list[Distro],
+    selections: list[tuple[Distro, Variant]],
     known: dict[str, IsoInfo],
     log: Log,
     status: Status,
     progress: Progress,
     cancel: threading.Event,
 ) -> list[IsoInfo]:
-    """Download the chosen distros and turn disk into a Ventoy stick. Returns the ISO list."""
-    if not distros:
+    """Download the chosen distro variants and turn disk into a Ventoy stick. Returns the ISO list."""
+    if not selections:
         raise BuildError("Choose at least one distro.")
     if not systemusb.supported():
         raise BuildError(f"This operating system is not supported: {sys.platform}")
 
     status("Looking up the newest ISO files ...")
     infos: list[IsoInfo] = []
-    for distro in distros:
+    for distro, variant in selections:
         info = known.get(distro.id)
         if info is None:
             try:
-                info = resolve_distro(distro)
+                info = resolve_distro(distro, variant)
             except Exception as exc:
                 raise BuildError(
-                    f"Could not find the newest {distro.name} ISO ({exc}). "
+                    f"Could not find the newest {distro.name} ({variant.label}) ISO ({exc}). "
                     "Check the internet connection and try again."
                 ) from exc
-            log(f"{distro.name}: {info.filename} ({format_size(info.size)})")
+            log(f"{distro.name} — {variant.label}: {info.filename} ({format_size(info.size)})")
         infos.append(info)
 
     current = [item for item in systemusb.list_usb_disks() if same_disk(item, disk)]
